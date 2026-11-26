@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4 · RAG · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page on" href="rag.html">4 · RAG</a>
+<div class="toc">
+<ul>
+<li><a href="#rag">RAG</a></li>
+<li><a href="#multi-vector-and-multimodal-rag">Multi-vector and multimodal RAG</a></li>
+<li><a href="#decision-making-rag-adaptive-corrective-self-reflective-agentic">Decision-making RAG: adaptive, corrective, self-reflective, agentic</a></li>
+<li><a href="#structured-rag">Structured RAG</a></li>
+</ul>
+</div>
+
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="part-4-rag">Part 4 · RAG</h1>
+<p>Retrieval-augmented generation puts facts in the prompt at question time instead of in the weights at training time.</p>
+<h2 id="rag">RAG</h2>
+<p>Retrieval-augmented generation finds the passages relevant to a question and places them in the prompt, so the model answers from your documents instead of from its training memory.</p>
+<p><strong>Why it exists.</strong> An LLM has three gaps: it knows nothing after its training cut-off, nothing private to your company, and it cannot cite where an answer came from. Fine-tuning addresses none of these well. Putting the facts in the prompt addresses all three.</p>
+<p><strong>Mental model.</strong> An open-book exam. The model is the student; retrieval chooses which pages are open on the desk.</p>
+<p><strong>Two paths.</strong></p>
+<p>Indexing, done ahead of time:</p>
+<ol>
+<li>Load documents and extract text.</li>
+<li>Split into chunks of roughly 200 to 800 tokens, with some overlap, along natural boundaries (headings, paragraphs).</li>
+<li>Embed each chunk: an encoder model turns text into a vector, placing similar meanings near each other.</li>
+<li>Store vectors plus text and metadata (source, date, access rights) in a vector index.</li>
+</ol>
+<p>Querying, per request:</p>
+<ol>
+<li>Embed the question with the same model.</li>
+<li>Retrieve the top-k nearest chunks, filtered by the caller's permissions.</li>
+<li>Rerank: a cross-encoder scores each (question, chunk) pair more accurately and keeps the best few.</li>
+<li>Build the prompt: instructions, chunks with ids, question.</li>
+<li>Generate, citing chunk ids.</li>
+</ol>
+<p><strong>Similarity.</strong> Cosine similarity is the dot product of two vectors after normalising their lengths; 1 means same direction.</p>
+<div class="math">\[\cos(a, b) = \frac{a \cdot b}{\lVert a \rVert\, \lVert b \rVert}\]</div>
+
+<p><strong>Example.</strong> The whole pipeline with no framework. <code>embed</code> and <code>llm</code> are any embedding and chat model.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="n">docs</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="s2">"Refunds are processed within 5 business days of approval."</span><span class="p">,</span>
+    <span class="s2">"Chargebacks must be disputed within 45 days of the notice."</span><span class="p">,</span>
+    <span class="s2">"Wire transfers above 10,000 USD require a second approver."</span><span class="p">,</span>
+<span class="p">]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">build_index</span><span class="p">(</span><span class="n">docs</span><span class="p">,</span> <span class="n">embed</span><span class="p">):</span>
+    <span class="n">vecs</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">embed</span><span class="p">(</span><span class="n">d</span><span class="p">)</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">docs</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">vecs</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">vecs</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>    <span class="c1"># normalise once</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">retrieve</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">index</span><span class="p">,</span> <span class="n">embed</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">2</span><span class="p">):</span>
+    <span class="n">q</span> <span class="o">=</span> <span class="n">embed</span><span class="p">(</span><span class="n">question</span><span class="p">);</span> <span class="n">q</span> <span class="o">=</span> <span class="n">q</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">q</span><span class="p">)</span>
+    <span class="n">scores</span> <span class="o">=</span> <span class="n">index</span> <span class="o">@</span> <span class="n">q</span>                                           <span class="c1"># cosine similarity</span>
+    <span class="n">top</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="o">-</span><span class="n">scores</span><span class="p">)[:</span><span class="n">k</span><span class="p">]</span>
+    <span class="k">return</span> <span class="p">[(</span><span class="nb">int</span><span class="p">(</span><span class="n">i</span><span class="p">),</span> <span class="n">docs</span><span class="p">[</span><span class="n">i</span><span class="p">])</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">top</span><span class="p">]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">index</span><span class="p">,</span> <span class="n">embed</span><span class="p">,</span> <span class="n">llm</span><span class="p">):</span>
+    <span class="n">hits</span> <span class="o">=</span> <span class="n">retrieve</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">index</span><span class="p">,</span> <span class="n">embed</span><span class="p">)</span>
+    <span class="n">context</span> <span class="o">=</span> <span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="sa">f</span><span class="s2">"[</span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">] </span><span class="si">{</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">text</span> <span class="ow">in</span> <span class="n">hits</span><span class="p">)</span>
+    <span class="n">prompt</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="s2">"Answer using only the context. Cite sources as [n]. "</span>
+        <span class="s2">"If the context does not contain the answer, say so.</span><span class="se">\n\n</span><span class="s2">"</span>
+        <span class="sa">f</span><span class="s2">"Context:</span><span class="se">\n</span><span class="si">{</span><span class="n">context</span><span class="si">}</span><span class="se">\n\n</span><span class="s2">Question: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">"</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">llm</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>The upgrades that matter most.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Upgrade</th>
+<th>Fixes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hybrid search (vector + keyword BM25, merged by reciprocal rank fusion)</td>
+<td>Exact terms, ids and error codes that embeddings blur</td>
+</tr>
+<tr>
+<td>Reranking</td>
+<td>Top-k that is similar but not actually relevant</td>
+</tr>
+<tr>
+<td>Query rewriting</td>
+<td>Follow-up questions like "and for Europe?" that mean nothing alone</td>
+</tr>
+<tr>
+<td>Metadata filters</td>
+<td>Stale versions, wrong tenant, wrong jurisdiction</td>
+</tr>
+<tr>
+<td>Contextual chunks (prepend the document title and section to each chunk)</td>
+<td>Chunks that lost their meaning when cut out</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Failure modes, by stage.</strong></p>
+<ul>
+<li>Retrieval miss: the answer exists but was not retrieved. Measure recall@k on a labelled question set before touching the prompt.</li>
+<li>Bad chunking: a table split across chunks, or a clause separated from its exception.</li>
+<li>Ignored context: the model answers from memory anyway. Instruct it to refuse without support, and check citations.</li>
+<li>Poisoned corpus: a retrieved document containing instructions. Retrieved text is data, never commands.</li>
+<li>Permission leak: retrieval that skips access checks exposes documents through the model's answer.</li>
+</ul>
+<p><strong>Evaluation.</strong> Score the two halves separately: retrieval (recall@k, MRR) and generation (faithfulness to context, answer relevance).</p>
+<p><strong>When not to use RAG.</strong> The whole corpus fits in the context window (just include it), the question needs aggregation over all records (use SQL; see Structured RAG), or the task is about style rather than facts (fine-tune).</p>
+<h2 id="multi-vector-and-multimodal-rag">Multi-vector and multimodal RAG</h2>
+<p>Multi-vector RAG stores several different vectors for each document, searches on the small precise ones, and hands the model the large complete one.</p>
+<p>"Multi variable RAG" is not a standard term. This section covers the two established ideas it most likely refers to: multi-vector retrieval and multimodal RAG.</p>
+<p><strong>Why it exists.</strong> One vector per chunk forces a bad compromise. Small chunks embed precisely but give the model too little context. Large chunks give context but their single vector is a blur of many topics. The fix is to stop using the same text for searching and for answering.</p>
+<p><strong>Multi-vector patterns.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>What gets embedded (searched)</th>
+<th>What gets returned (read)</th>
+<th>Good for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parent-child (small-to-big)</td>
+<td>Sentences or small chunks</td>
+<td>The parent section or page</td>
+<td>Long documents with local facts</td>
+</tr>
+<tr>
+<td>Summary index</td>
+<td>An LLM-written summary of each document</td>
+<td>The full document</td>
+<td>Finding the right document among many</td>
+</tr>
+<tr>
+<td>Hypothetical questions</td>
+<td>Questions an LLM says each chunk answers</td>
+<td>The chunk</td>
+<td>User questions phrased unlike the source text</td>
+</tr>
+<tr>
+<td>HyDE</td>
+<td>A hypothetical answer generated from the query</td>
+<td>Real chunks near that answer</td>
+<td>Short, vague queries</td>
+</tr>
+<tr>
+<td>Late interaction (ColBERT)</td>
+<td>One vector per token</td>
+<td>The chunk</td>
+<td>Highest precision, at higher storage cost</td>
+</tr>
+<tr>
+<td>Multi-query</td>
+<td>Several rewordings of the question</td>
+<td>Union of results, fused</td>
+<td>Ambiguous questions</td>
+</tr>
+</tbody>
+</table></div>
+<p>All share one structure: a vector store of small things, each carrying the id of a big thing kept in a document store.</p>
+<p><strong>Example.</strong> Parent-child retrieval.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">parents</span> <span class="o">=</span> <span class="p">{}</span>        <span class="c1"># parent_id -&gt; full section text</span>
+<span class="n">child_index</span> <span class="o">=</span> <span class="p">[]</span>    <span class="c1"># (vector, parent_id)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">index_section</span><span class="p">(</span><span class="n">section_id</span><span class="p">,</span> <span class="n">text</span><span class="p">,</span> <span class="n">embed</span><span class="p">,</span> <span class="n">split_sentences</span><span class="p">):</span>
+    <span class="n">parents</span><span class="p">[</span><span class="n">section_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">text</span>
+    <span class="k">for</span> <span class="n">sentence</span> <span class="ow">in</span> <span class="n">split_sentences</span><span class="p">(</span><span class="n">text</span><span class="p">):</span>
+        <span class="n">child_index</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">embed</span><span class="p">(</span><span class="n">sentence</span><span class="p">),</span> <span class="n">section_id</span><span class="p">))</span>     <span class="c1"># many vectors, one parent</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">retrieve</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">embed</span><span class="p">,</span> <span class="n">cosine</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">3</span><span class="p">):</span>
+    <span class="n">q</span> <span class="o">=</span> <span class="n">embed</span><span class="p">(</span><span class="n">question</span><span class="p">)</span>
+    <span class="n">ranked</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">child_index</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">item</span><span class="p">:</span> <span class="o">-</span><span class="n">cosine</span><span class="p">(</span><span class="n">q</span><span class="p">,</span> <span class="n">item</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>
+    <span class="n">seen</span><span class="p">,</span> <span class="n">out</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(),</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">parent_id</span> <span class="ow">in</span> <span class="n">ranked</span><span class="p">:</span>                               <span class="c1"># dedupe: one parent once</span>
+        <span class="k">if</span> <span class="n">parent_id</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen</span><span class="p">:</span>
+            <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">parent_id</span><span class="p">)</span>
+            <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">parents</span><span class="p">[</span><span class="n">parent_id</span><span class="p">])</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">out</span><span class="p">)</span> <span class="o">==</span> <span class="n">k</span><span class="p">:</span>
+            <span class="k">break</span>
+    <span class="k">return</span> <span class="n">out</span>
+</code></pre></div>
+
+<p><strong>Multimodal RAG.</strong> Real documents hold tables, charts and scanned pages that text extraction destroys. Three approaches, in rising cost and quality:</p>
+<ol>
+<li>Describe: a vision model writes a text summary of each image and table; embed the summaries; return the original image to a multimodal LLM. This is the multi-vector pattern applied to images.</li>
+<li>Shared embedding space: a model such as CLIP embeds images and text into one space, so a text query retrieves images directly.</li>
+<li>Page-as-image: embed a screenshot of each page with a vision-language retriever (ColPali-style), skipping OCR and layout parsing entirely.</li>
+</ol>
+<p><strong>Multi-source RAG.</strong> The same question may need a policy PDF, a ticket history and a database row. Run a retriever per source and merge with reciprocal rank fusion, which needs only ranks, not comparable scores.</p>
+<div class="math">\[\mathrm{RRF}(d) = \sum_{r \in \text{retrievers}} \frac{1}{k + \mathrm{rank}_r(d)} \qquad k \approx 60\]</div>
+
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Index size and indexing cost multiply; summaries and hypothetical questions each need an LLM call per chunk.</li>
+<li>More moving parts to keep in sync when a document changes or must be deleted.</li>
+<li>Returning parents uses more of the context window per hit.</li>
+</ul>
+<p><strong>When not to use it.</strong> Short, uniform documents such as FAQs or tickets, where one chunk is already one idea. Plain RAG with a reranker is enough.</p>
+<h2 id="decision-making-rag-adaptive-corrective-self-reflective-agentic">Decision-making RAG: adaptive, corrective, self-reflective, agentic</h2>
+<p>Decision-making RAG adds checkpoints where the system decides whether to retrieve, whether the results are good enough, and whether the answer is supported, instead of running one fixed pipeline.</p>
+<p>"Decisive RAG" is not a standard term. The established family that matches the idea is adaptive RAG, corrective RAG (CRAG), Self-RAG and agentic RAG, covered here.</p>
+<p><strong>Why it exists.</strong> Plain RAG always retrieves once and always trusts what comes back. That fails in three ways: retrieving for "hello" wastes time and adds noise; a bad retrieval produces a confident wrong answer; and a multi-part question needs several lookups, not one.</p>
+<p><strong>Four decision points.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Question asked</th>
+<th>If no</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Route</td>
+<td>Does this need retrieval, and from which source?</td>
+<td>Answer directly, or pick another source</td>
+</tr>
+<tr>
+<td>Grade documents</td>
+<td>Are the retrieved chunks relevant?</td>
+<td>Rewrite the query, or fall back to web search</td>
+</tr>
+<tr>
+<td>Grade grounding</td>
+<td>Is every claim in the draft supported by the chunks?</td>
+<td>Regenerate, or retrieve more</td>
+</tr>
+<tr>
+<td>Grade answer</td>
+<td>Does the draft answer the question asked?</td>
+<td>Loop again, up to a limit</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The named variants.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Core idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Adaptive RAG</td>
+<td>A classifier routes by query complexity: no retrieval, single-step, or multi-step</td>
+</tr>
+<tr>
+<td>Corrective RAG (CRAG)</td>
+<td>A grader scores retrieved documents; low scores trigger query rewriting and web search</td>
+</tr>
+<tr>
+<td>Self-RAG</td>
+<td>The model itself emits special tokens saying when to retrieve and whether its output is supported</td>
+</tr>
+<tr>
+<td>Agentic RAG</td>
+<td>Retrieval is a tool; an agent loop decides how many times to call it and with what queries</td>
+</tr>
+</tbody>
+</table></div>
+<p>They differ in who makes the decision: a small classifier, a grader prompt, the generator itself, or a general agent.</p>
+<p><strong>Example.</strong> Corrective RAG as a plain loop. <code>grade</code> and <code>supported</code> are small LLM calls that return yes or no.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">corrective_rag</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">retrieve</span><span class="p">,</span> <span class="n">web_search</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">max_rounds</span><span class="o">=</span><span class="mi">3</span><span class="p">):</span>
+    <span class="n">query</span> <span class="o">=</span> <span class="n">question</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_rounds</span><span class="p">):</span>
+        <span class="n">docs</span> <span class="o">=</span> <span class="n">retrieve</span><span class="p">(</span><span class="n">query</span><span class="p">)</span>
+        <span class="n">good</span> <span class="o">=</span> <span class="p">[</span><span class="n">d</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">docs</span> <span class="k">if</span> <span class="n">grade</span><span class="p">(</span><span class="n">llm</span><span class="p">,</span> <span class="n">question</span><span class="p">,</span> <span class="n">d</span><span class="p">)]</span>        <span class="c1"># decision: relevant?</span>
+
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">good</span><span class="p">:</span>                                               <span class="c1"># corrective action</span>
+            <span class="n">query</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Rewrite this as a better search query: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="n">good</span> <span class="o">=</span> <span class="n">web_search</span><span class="p">(</span><span class="n">query</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">good</span><span class="p">:</span>
+                <span class="k">continue</span>
+
+        <span class="n">draft</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Context:</span><span class="se">\n</span><span class="si">{</span><span class="n">good</span><span class="si">}</span><span class="se">\n\n</span><span class="s2">Answer with citations: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">supported</span><span class="p">(</span><span class="n">llm</span><span class="p">,</span> <span class="n">draft</span><span class="p">,</span> <span class="n">good</span><span class="p">):</span>                            <span class="c1"># decision: grounded?</span>
+            <span class="k">return</span> <span class="n">draft</span>
+        <span class="n">query</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"The answer lacked support. Suggest a new query for: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="s2">"I could not find a supported answer."</span>                  <span class="c1"># refuse, do not guess</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">grade</span><span class="p">(</span><span class="n">llm</span><span class="p">,</span> <span class="n">question</span><span class="p">,</span> <span class="n">doc</span><span class="p">):</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Is this document relevant to '</span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">'? Answer yes or no.</span><span class="se">\n\n</span><span class="si">{</span><span class="n">doc</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"yes"</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">supported</span><span class="p">(</span><span class="n">llm</span><span class="p">,</span> <span class="n">draft</span><span class="p">,</span> <span class="n">docs</span><span class="p">):</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Is every claim in the answer backed by the documents? yes or no.</span><span class="se">\n</span><span class="s2">"</span>
+              <span class="sa">f</span><span class="s2">"Answer: </span><span class="si">{</span><span class="n">draft</span><span class="si">}</span><span class="se">\n</span><span class="s2">Documents: </span><span class="si">{</span><span class="n">docs</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"yes"</span><span class="p">)</span>
+</code></pre></div>
+
+<p>The same flow as a graph, with nodes for retrieve, grade, rewrite and generate, is the LangGraph example in Part 6.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Each decision is another model call. A corrective loop can cost 3 to 10 times a plain RAG call and add seconds.</li>
+<li>Graders are models and are wrong sometimes. A strict grader causes needless loops; a lenient one changes nothing.</li>
+<li>Loops need a hard limit and a refusal path, or they run until the budget does.</li>
+<li>Behaviour is harder to test because the path varies per question. Log the path taken with each answer.</li>
+</ul>
+<p><strong>Cheaper substitutes to try first.</strong></p>
+<ul>
+<li>A similarity threshold: if the best score is below a cut-off, skip generation and say "not found".</li>
+<li>A reranker score used as the relevance grade, at a fraction of an LLM call's cost.</li>
+</ul>
+<p><strong>When to use it.</strong> Wrong answers are costly (compliance, clinical, financial advice), questions vary widely in difficulty, or the corpus is incomplete and a fallback source exists. For a narrow FAQ bot it is over-engineering.</p>
+<h2 id="structured-rag">Structured RAG</h2>
+<p>Structured RAG retrieves by running a query against structured data, such as SQL tables or a knowledge graph, instead of searching for similar text.</p>
+<p><strong>Why it exists.</strong> Vector search answers "find passages about X". It cannot answer "how many", "total by month", "which accounts link to this one within three hops". Those need computation or relationship traversal over all the data, and top-k similarity returns only a handful of fragments.</p>
+<p><strong>Three forms.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Data</th>
+<th>The model writes</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Text-to-SQL</td>
+<td>Relational tables</td>
+<td>A SQL query</td>
+<td>Counts, sums, filters, joins</td>
+</tr>
+<tr>
+<td>Knowledge-graph RAG</td>
+<td>Entities and relationships</td>
+<td>A graph query (Cypher, SPARQL), or picks entities to expand</td>
+<td>Multi-hop questions: who is connected to whom, through what</td>
+</tr>
+<tr>
+<td>GraphRAG</td>
+<td>A graph an LLM extracts from documents, plus summaries of each cluster</td>
+<td>Nothing; retrieval uses the prebuilt graph and summaries</td>
+<td>"What are the main themes across these 10,000 documents?"</td>
+</tr>
+</tbody>
+</table></div>
+<p>A fourth, lighter form is metadata filtering: extract structured filters from the question (date range, product, region) and apply them before vector search.</p>
+<p><strong>Text-to-SQL request path.</strong></p>
+<ol>
+<li>Retrieve the relevant slice of the schema: table and column names, descriptions, a few sample rows. Large schemas do not fit in a prompt, so this step is itself retrieval.</li>
+<li>The model writes SQL.</li>
+<li>Validate: parse it, allow only SELECT, check tables against an allow-list, add a row limit.</li>
+<li>Execute with a read-only, least-privilege database role.</li>
+<li>On error, feed the error message back and let the model retry, a bounded number of times.</li>
+<li>The model turns the result rows into an answer.</li>
+</ol>
+<p><strong>Example.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span><span class="o">,</span><span class="w"> </span><span class="nn">re</span>
+
+<span class="n">SCHEMA</span> <span class="o">=</span> <span class="s2">"""</span>
+<span class="s2">transactions(id, account_id, amount, currency, country, created_at)</span>
+<span class="s2">accounts(id, customer_id, opened_at, risk_rating)</span>
+<span class="s2">"""</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">safe</span><span class="p">(</span><span class="n">sql</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">s</span> <span class="o">=</span> <span class="n">sql</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">s</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"select"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">";"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">s</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">";"</span><span class="p">)</span> \
+        <span class="ow">and</span> <span class="ow">not</span> <span class="n">re</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="sa">r</span><span class="s2">"\b(insert|update|delete|drop|alter|attach|pragma)\b"</span><span class="p">,</span> <span class="n">s</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">ask</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">db_path</span><span class="p">):</span>
+    <span class="n">sql</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"Schema:</span><span class="se">\n</span><span class="si">{</span><span class="n">SCHEMA</span><span class="si">}</span><span class="se">\n</span><span class="s2">Write one SQLite SELECT statement answering: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+        <span class="s2">"Return only SQL."</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="s2">"`"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">safe</span><span class="p">(</span><span class="n">sql</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"rejected: not a single read-only SELECT"</span><span class="p">)</span>
+
+    <span class="n">con</span> <span class="o">=</span> <span class="n">sqlite3</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="sa">f</span><span class="s2">"file:</span><span class="si">{</span><span class="n">db_path</span><span class="si">}</span><span class="s2">?mode=ro"</span><span class="p">,</span> <span class="n">uri</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>     <span class="c1"># read-only connection</span>
+    <span class="n">rows</span> <span class="o">=</span> <span class="n">con</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="n">sql</span><span class="p">)</span><span class="o">.</span><span class="n">fetchmany</span><span class="p">(</span><span class="mi">200</span><span class="p">)</span>                         <span class="c1"># hard row cap</span>
+    <span class="k">return</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Question: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="se">\n</span><span class="s2">SQL: </span><span class="si">{</span><span class="n">sql</span><span class="si">}</span><span class="se">\n</span><span class="s2">Rows: </span><span class="si">{</span><span class="n">rows</span><span class="si">}</span><span class="se">\n</span><span class="s2">Answer briefly."</span><span class="p">)</span>
+
+<span class="c1"># ask("Total transaction amount by country in October 2026?", llm, "bank.db")</span>
+</code></pre></div>
+
+<p>The string check is a first filter only. The read-only role is the real control; assume the model will eventually write something you did not anticipate.</p>
+<p><strong>Knowledge-graph RAG.</strong> Store facts as triples: (Account A) —[TRANSFERRED_TO]→ (Account B). A question such as "is this customer linked to a sanctioned entity within three hops?" becomes a path query. Vector search has no way to express "three hops".</p>
+<p><strong>GraphRAG, built from documents.</strong></p>
+<ol>
+<li>An LLM reads every chunk and extracts entities and relationships.</li>
+<li>Community detection groups densely connected entities.</li>
+<li>An LLM writes a summary of each community, at several levels.</li>
+<li>Local questions start from matched entities and expand to neighbours; global questions are answered from the community summaries.</li>
+</ol>
+<p><strong>Trade-offs.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Approach</th>
+<th>Strength</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Text-to-SQL</td>
+<td>Exact, auditable (the SQL is the explanation)</td>
+<td>Fails on ambiguous schemas; needs column descriptions and guardrails</td>
+</tr>
+<tr>
+<td>Knowledge graph</td>
+<td>Multi-hop reasoning, explainable paths</td>
+<td>Someone must build and maintain the graph and its schema</td>
+</tr>
+<tr>
+<td>GraphRAG</td>
+<td>Corpus-wide questions vector RAG cannot answer</td>
+<td>Indexing is many LLM calls per document; re-indexing on change is expensive</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Plausible but wrong SQL: a join that silently duplicates rows. Show the SQL with the answer and test against known totals.</li>
+<li>SQL injection through the model: the question is untrusted input that becomes a query. Permissions, not prompts, are the defence.</li>
+<li>Entity resolution: "HDFC", "HDFC Bank Ltd" and "H.D.F.C." as three nodes breaks the graph.</li>
+</ul>
+<p><strong>In practice.</strong> Production systems route between forms: a router sends "how many" to SQL, "who is connected" to the graph, and "what does the policy say" to vector search. That router is the first decision point of the previous section.</p>
+<div class="pager"><span><a href="llm-system-design.html">← 3 · LLMs & system design</a></span><span><a href="agents-mcp.html">5 · Prompts, agents, MCP →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

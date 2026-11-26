@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3 · LLMs & system design · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page on" href="llm-system-design.html">3 · LLMs & system design</a>
+<div class="toc">
+<ul>
+<li><a href="#llm-design">LLM design</a></li>
+<li><a href="#llm-tuning-techniques-manual-and-automated">LLM tuning techniques, manual and automated</a></li>
+<li><a href="#generative-ai-system-design">Generative AI system design</a></li>
+<li><a href="#language-translation-system-design">Language translation system design</a></li>
+<li><a href="#gpt-claude-style-system-design">GPT / Claude-style system design</a></li>
+</ul>
+</div>
+
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="part-3-llms-and-system-design">Part 3 · LLMs and system design</h1>
+<p>How a large language model is built and tuned, then how to put one behind an API that survives production traffic.</p>
+<h2 id="llm-design">LLM design</h2>
+<p>A large language model is a decoder-only Transformer trained on one task, predicting the next token, at a scale where that task forces it to learn grammar, facts and reasoning patterns.</p>
+<p><strong>Why next-token prediction is enough.</strong> To continue "The capital of France is" you need a fact. To continue a proof you need logic. To continue a function you need the language's syntax. One objective, applied to trillions of tokens, pulls in all of these. Labels are free: the next word of any text is its own label.</p>
+<p><strong>Design decisions, in build order.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Decision</th>
+<th>Typical choice</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Tokeniser</td>
+<td>How text becomes integers</td>
+<td>Byte-pair encoding, 50,000 to 200,000 sub-word tokens; one token is about ¾ of an English word</td>
+</tr>
+<tr>
+<td>2. Architecture</td>
+<td>Depth, width, heads, context length</td>
+<td>Decoder-only; pre-layer-norm; RoPE positions; billions to hundreds of billions of weights</td>
+</tr>
+<tr>
+<td>3. Pre-training data</td>
+<td>What it reads</td>
+<td>Web text, books, code; filtered, deduplicated; trillions of tokens</td>
+</tr>
+<tr>
+<td>4. Pre-training</td>
+<td>The objective</td>
+<td>Cross-entropy on the next token; AdamW; weeks on thousands of GPUs</td>
+</tr>
+<tr>
+<td>5. Instruction tuning</td>
+<td>Teach it to follow requests</td>
+<td>Supervised fine-tuning on (prompt, good answer) pairs</td>
+</tr>
+<tr>
+<td>6. Alignment</td>
+<td>Shape behaviour and safety</td>
+<td>RLHF or preference optimisation; constitutional / policy-based training</td>
+</tr>
+<tr>
+<td>7. Evaluation</td>
+<td>Decide whether it ships</td>
+<td>Capability benchmarks, safety evaluations, red-teaming</td>
+</tr>
+<tr>
+<td>8. Inference</td>
+<td>How tokens are produced</td>
+<td>Autoregressive loop with sampling and a KV cache</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The loss.</strong> The same cross-entropy as logistic regression, over the vocabulary instead of two classes.</p>
+<div class="math">\[L = -\frac{1}{T}\sum_{t=1}^{T} \log P_\theta(x_t \mid x_1, \dots, x_{t-1})\]</div>
+
+<p><strong>Generation.</strong> The model outputs one score (logit) per vocabulary token. Sampling settings turn scores into a choice.</p>
+<ul>
+<li>Temperature: divide logits by T before softmax. T near 0 picks the top token every time; T = 1 samples from the model's own distribution.</li>
+<li>Top-p: sample only from the smallest set of tokens whose probabilities add up to p.</li>
+<li>Stop conditions: an end-of-turn token or a token limit.</li>
+</ul>
+<p><strong>Example.</strong> The whole inference loop, with a stand-in model that returns random scores.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">VOCAB</span> <span class="o">=</span> <span class="mi">1000</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">model</span><span class="p">(</span><span class="n">tokens</span><span class="p">):</span>                      <span class="c1"># stand-in for the Transformer</span>
+    <span class="k">return</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">VOCAB</span><span class="p">)</span>       <span class="c1"># one logit per vocabulary entry</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">generate</span><span class="p">(</span><span class="n">prompt</span><span class="p">,</span> <span class="n">max_new</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">temperature</span><span class="o">=</span><span class="mf">0.8</span><span class="p">,</span> <span class="n">eos</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
+    <span class="n">tokens</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_new</span><span class="p">):</span>
+        <span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">tokens</span><span class="p">)</span> <span class="o">/</span> <span class="n">temperature</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">logits</span> <span class="o">-</span> <span class="n">logits</span><span class="o">.</span><span class="n">max</span><span class="p">());</span> <span class="n">p</span> <span class="o">/=</span> <span class="n">p</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>   <span class="c1"># softmax</span>
+        <span class="n">nxt</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">choice</span><span class="p">(</span><span class="n">VOCAB</span><span class="p">,</span> <span class="n">p</span><span class="o">=</span><span class="n">p</span><span class="p">))</span>                  <span class="c1"># sample one token</span>
+        <span class="k">if</span> <span class="n">nxt</span> <span class="o">==</span> <span class="n">eos</span><span class="p">:</span>
+            <span class="k">break</span>
+        <span class="n">tokens</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">nxt</span><span class="p">)</span>              <span class="c1"># the output becomes part of the input</span>
+    <span class="k">return</span> <span class="n">tokens</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">generate</span><span class="p">([</span><span class="mi">17</span><span class="p">,</span> <span class="mi">42</span><span class="p">,</span> <span class="mi">7</span><span class="p">]))</span>
+</code></pre></div>
+
+<p><strong>Design choices that set cost.</strong></p>
+<ul>
+<li>KV cache: keep each layer's keys and values for earlier tokens, so each new token costs one pass instead of reprocessing the prefix.</li>
+<li>Context window: longer lets the model see more, at higher memory and latency.</li>
+<li>Quantisation: store weights in 8 or 4 bits instead of 16 to fit smaller GPUs, with a small quality loss.</li>
+<li>Mixture of experts and distillation: route to or train smaller networks for cheaper inference.</li>
+</ul>
+<p><strong>What an LLM is not.</strong> It has no database of facts, no knowledge after its training cut-off, and no memory between calls. Everything it "knows" about your request is in the context window. Parts 4 and 5 are ways of putting the right things there.</p>
+<h2 id="llm-tuning-techniques-manual-and-automated">LLM tuning techniques, manual and automated</h2>
+<p>Tuning means changing a model's behaviour for your task; start with the cheapest method that works and climb only when an evaluation says you must.</p>
+<p><strong>The ladder.</strong> Each rung costs more and is harder to undo than the one above it.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Rung</th>
+<th>What changes</th>
+<th>Data needed</th>
+<th>Use when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Prompt engineering</td>
+<td>The instructions</td>
+<td>0 to 20 examples</td>
+<td>Always first</td>
+</tr>
+<tr>
+<td>2. Few-shot / in-context</td>
+<td>Examples in the prompt</td>
+<td>5 to 50</td>
+<td>Format or style is not sticking</td>
+</tr>
+<tr>
+<td>3. RAG</td>
+<td>Facts in the prompt</td>
+<td>Your documents</td>
+<td>The model lacks knowledge, not skill</td>
+</tr>
+<tr>
+<td>4. Prompt / prefix tuning</td>
+<td>A few learned "soft" vectors prepended to the input</td>
+<td>100s</td>
+<td>Many tasks on one frozen model</td>
+</tr>
+<tr>
+<td>5. LoRA / QLoRA</td>
+<td>Small adapter matrices; base weights frozen</td>
+<td>500 to 50,000</td>
+<td>Consistent style, domain language, structured output</td>
+</tr>
+<tr>
+<td>6. Full fine-tuning</td>
+<td>Every weight</td>
+<td>10,000s and up</td>
+<td>Large behaviour shift and the budget for it</td>
+</tr>
+<tr>
+<td>7. Distillation</td>
+<td>A small model trained on a large model's outputs</td>
+<td>10,000s of generated examples</td>
+<td>Same quality on a narrow task, at a tenth of the cost</td>
+</tr>
+<tr>
+<td>8. Continued pre-training</td>
+<td>Every weight, on raw domain text</td>
+<td>Millions of tokens</td>
+<td>A new language or notation (legal, genomic)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Rule of thumb: RAG fixes <em>what the model knows</em>; fine-tuning fixes <em>how the model behaves</em>.</p>
+<p><strong>LoRA from first principles.</strong> A weight matrix W of size d × d has d² values. The change needed for a new task turns out to be low-rank, so write it as the product of two thin matrices and train only those.</p>
+<div class="math">\[W' = W + \Delta W = W + BA \qquad B \in \mathbb{R}^{d \times r},\ A \in \mathbb{R}^{r \times d},\ r \ll d\]</div>
+
+<p>With d = 4,096 and r = 8, that is 65,536 trained values instead of 16.8 million, about 0.4%. QLoRA adds one step: load the frozen base in 4-bit precision so a large model fits on one GPU.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoModelForCausalLM</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">peft</span><span class="w"> </span><span class="kn">import</span> <span class="n">LoraConfig</span><span class="p">,</span> <span class="n">get_peft_model</span>
+
+<span class="n">base</span> <span class="o">=</span> <span class="n">AutoModelForCausalLM</span><span class="o">.</span><span class="n">from_pretrained</span><span class="p">(</span><span class="s2">"mistralai/Mistral-7B-Instruct-v0.3"</span><span class="p">)</span>
+<span class="n">cfg</span> <span class="o">=</span> <span class="n">LoraConfig</span><span class="p">(</span>
+    <span class="n">r</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">lora_alpha</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">lora_dropout</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span>
+    <span class="n">target_modules</span><span class="o">=</span><span class="p">[</span><span class="s2">"q_proj"</span><span class="p">,</span> <span class="s2">"v_proj"</span><span class="p">],</span>     <span class="c1"># attention query and value matrices</span>
+    <span class="n">task_type</span><span class="o">=</span><span class="s2">"CAUSAL_LM"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">get_peft_model</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">cfg</span><span class="p">)</span>
+<span class="n">model</span><span class="o">.</span><span class="n">print_trainable_parameters</span><span class="p">()</span>           <span class="c1"># well under 1% of the weights</span>
+<span class="c1"># then train with the usual Trainer on (prompt, answer) pairs</span>
+</code></pre></div>
+
+<p><strong>Alignment-style tuning.</strong></p>
+<ul>
+<li>Supervised fine-tuning (SFT): imitate good answers.</li>
+<li>RLHF: train a reward model from human rankings, then optimise the LLM against it.</li>
+<li>DPO (direct preference optimisation): learn directly from (better, worse) answer pairs, with no separate reward model.</li>
+</ul>
+<p><strong>Automated tuning.</strong> The same optimisation loop, with a program instead of a person choosing the next attempt.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>What is searched</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hyperparameter search</td>
+<td>Learning rate, rank r, batch size, epochs</td>
+<td>Grid, random, Bayesian optimisation (Optuna, Ray Tune), early-stopping schedulers such as Hyperband</td>
+</tr>
+<tr>
+<td>Automatic prompt optimisation</td>
+<td>Instruction wording and few-shot examples</td>
+<td>An LLM proposes prompt variants, an evaluation set scores them, the best survive (DSPy optimisers, OPRO-style loops)</td>
+</tr>
+<tr>
+<td>Automated data generation</td>
+<td>The fine-tuning set itself</td>
+<td>A strong model writes and filters examples; a judge model rejects weak ones</td>
+</tr>
+<tr>
+<td>A/B promotion in production</td>
+<td>Which prompt or adapter serves traffic</td>
+<td>Run variants side by side, promote on a statistical test</td>
+</tr>
+<tr>
+<td>Neural architecture search</td>
+<td>Layer counts and sizes</td>
+<td>Mostly for small models; too costly for LLMs</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">optuna</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">objective</span><span class="p">(</span><span class="n">trial</span><span class="p">):</span>
+    <span class="n">lr</span> <span class="o">=</span> <span class="n">trial</span><span class="o">.</span><span class="n">suggest_float</span><span class="p">(</span><span class="s2">"lr"</span><span class="p">,</span> <span class="mf">1e-5</span><span class="p">,</span> <span class="mf">1e-3</span><span class="p">,</span> <span class="n">log</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">r</span> <span class="o">=</span> <span class="n">trial</span><span class="o">.</span><span class="n">suggest_categorical</span><span class="p">(</span><span class="s2">"r"</span><span class="p">,</span> <span class="p">[</span><span class="mi">4</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">16</span><span class="p">,</span> <span class="mi">32</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">train_and_eval</span><span class="p">(</span><span class="n">lr</span><span class="o">=</span><span class="n">lr</span><span class="p">,</span> <span class="n">r</span><span class="o">=</span><span class="n">r</span><span class="p">)</span>        <span class="c1"># your function; returns validation loss</span>
+
+<span class="n">study</span> <span class="o">=</span> <span class="n">optuna</span><span class="o">.</span><span class="n">create_study</span><span class="p">(</span><span class="n">direction</span><span class="o">=</span><span class="s2">"minimize"</span><span class="p">)</span>
+<span class="n">study</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">objective</span><span class="p">,</span> <span class="n">n_trials</span><span class="o">=</span><span class="mi">20</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">study</span><span class="o">.</span><span class="n">best_params</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>No evaluation set: without 100 or more held-out examples and a metric, every method above is guesswork.</li>
+<li>Catastrophic forgetting: full fine-tuning on a narrow set damages general ability. Adapters limit this.</li>
+<li>Overfitting the judge: automated prompt search optimises whatever the scorer rewards, including its blind spots.</li>
+<li>Stale knowledge: facts baked in by fine-tuning cannot be updated or deleted cheaply. That is a problem for right-to-erasure requests; keep facts in retrieval.</li>
+</ul>
+<p><strong>When not to fine-tune.</strong> The facts change weekly, you have under a few hundred examples, or you have not yet tried a better prompt with retrieval.</p>
+<h2 id="generative-ai-system-design">Generative AI system design</h2>
+<p>A generative AI system is an ordinary distributed system wrapped around one slow, expensive, non-deterministic dependency, and the design work is containing those three properties.</p>
+<p><strong>What is different from a normal service.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Normal API</th>
+<th>LLM call</th>
+<th>Design response</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Latency</td>
+<td>10 to 100 ms</td>
+<td>1 to 60 s</td>
+<td>Streaming, async jobs, smaller models for easy requests</td>
+</tr>
+<tr>
+<td>Cost</td>
+<td>Per request, tiny</td>
+<td>Per token, significant</td>
+<td>Caching, routing, token budgets per tenant</td>
+</tr>
+<tr>
+<td>Determinism</td>
+<td>Same input, same output</td>
+<td>Varies run to run</td>
+<td>Evaluations instead of unit tests; structured outputs</td>
+</tr>
+<tr>
+<td>Failure</td>
+<td>Error code</td>
+<td>Confident wrong answer</td>
+<td>Grounding, validators, human review for high-stakes actions</td>
+</tr>
+<tr>
+<td>Input</td>
+<td>Typed fields</td>
+<td>Free text that can carry instructions</td>
+<td>Treat all retrieved and user text as untrusted</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Reference architecture, as a request path.</strong></p>
+<ol>
+<li>Client sends a request to the API gateway: authentication, rate limits, tenant quota.</li>
+<li>Input guardrails: PII detection and masking, prompt-injection screening, policy checks.</li>
+<li>Orchestrator: decides the route (direct answer, RAG, agent with tools) and assembles the prompt.</li>
+<li>Context services: vector store, search index, SQL, conversation memory, feature store.</li>
+<li>Model gateway: one internal interface over several providers and self-hosted models, with retries, fallbacks, timeouts, and key management.</li>
+<li>Output guardrails: schema validation, grounding and citation checks, toxicity and data-leak filters.</li>
+<li>Response streams back; the full trace (prompt, context ids, output, tokens, latency, cost) goes to the observability store.</li>
+<li>Offline loop: sampled traces feed evaluation sets, which gate every prompt or model change in CI.</li>
+</ol>
+<p><strong>Sizing example.</strong> A support assistant handling 1 million requests a day, 1,500 input and 500 output tokens each.</p>
+<ul>
+<li>Average load: 1,000,000 / 86,400 ≈ 12 requests per second; plan for a 3× peak, about 35.</li>
+<li>Token volume: 1.5 billion input and 0.5 billion output tokens a day.</li>
+<li>Daily cost = 1,500 × (input price per million) + 500 × (output price per million). Output tokens are usually priced several times higher than input, so trimming the answer saves more than trimming the prompt.</li>
+<li>A 30% cache hit rate removes 30% of that bill; routing 60% of traffic to a small model removes most of the rest.</li>
+</ul>
+<p><strong>Cost and latency levers, in the order to try them.</strong></p>
+<ol>
+<li>Prompt caching: providers bill a repeated prefix (system prompt, tool definitions) at a fraction of the price.</li>
+<li>Model routing: small model first, large model only for hard requests.</li>
+<li>Semantic cache: reuse an answer when a new question embeds close to an old one. Never across tenants.</li>
+<li>Shorter context: retrieve fewer, better chunks; summarise long histories.</li>
+<li>Batch APIs for anything not interactive.</li>
+<li>Streaming: does not cut total time, but time-to-first-token is what users feel.</li>
+</ol>
+<p><strong>Example.</strong> A model gateway with a cache, a router and a fallback.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
+
+<span class="n">cache</span> <span class="o">=</span> <span class="p">{}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">route</span><span class="p">(</span><span class="n">prompt</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">hard</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2000</span> <span class="ow">or</span> <span class="s2">"step by step"</span> <span class="ow">in</span> <span class="n">prompt</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+    <span class="k">return</span> <span class="s2">"large-model"</span> <span class="k">if</span> <span class="n">hard</span> <span class="k">else</span> <span class="s2">"small-model"</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">complete</span><span class="p">(</span><span class="n">prompt</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">call_model</span><span class="p">,</span> <span class="n">tenant</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">key</span> <span class="o">=</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">tenant</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">prompt</span><span class="si">}</span><span class="s2">"</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>   <span class="c1"># tenant in the key</span>
+    <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">cache</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="p">(</span><span class="n">route</span><span class="p">(</span><span class="n">prompt</span><span class="p">),</span> <span class="s2">"fallback-model"</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">out</span> <span class="o">=</span> <span class="n">call_model</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">prompt</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>
+            <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">out</span>
+            <span class="k">return</span> <span class="n">out</span>
+        <span class="k">except</span> <span class="ne">TimeoutError</span><span class="p">:</span>
+            <span class="k">continue</span>
+    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"all models failed"</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Security and compliance.</strong></p>
+<ul>
+<li>Prompt injection has no complete fix. Limit what the model can do (least-privilege tools), not just what it can read.</li>
+<li>Keep cardholder data out of prompts; mask before the model gateway so the LLM provider stays out of PCI scope.</li>
+<li>Log prompts and outputs as audit evidence, with the same retention and access controls as the data they contain.</li>
+<li>Tenant isolation applies to vector indexes and caches, not only to databases.</li>
+<li>Know where inference runs: region, retention, and whether your data trains anyone's model.</li>
+</ul>
+<p><strong>Evaluation is the test suite.</strong> Keep a golden set of a few hundred real cases with expected properties. Score with exact checks where possible and an LLM judge where not. Block releases on regressions.</p>
+<p><strong>When not to build one.</strong> The task is deterministic (use code), the output space is small (use a classifier), or an error cannot be tolerated and cannot be reviewed.</p>
+<h2 id="language-translation-system-design">Language translation system design</h2>
+<p>A translation system is a sequence-to-sequence model plus the plumbing that splits documents, protects what must not change, and checks quality without a human reading every line.</p>
+<p><strong>Requirements to pin down first.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Why it changes the design</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Real-time chat or batch documents?</td>
+<td>Sub-second latency forces small models and streaming; batch allows large models and review</td>
+</tr>
+<tr>
+<td>How many language pairs?</td>
+<td>100 languages is 9,900 directed pairs; one multilingual model beats 9,900 pair models</td>
+</tr>
+<tr>
+<td>Domain?</td>
+<td>Legal, medical and financial text need glossaries and often fine-tuning</td>
+</tr>
+<tr>
+<td>Volume?</td>
+<td>Sets GPU count and whether caching pays</td>
+</tr>
+<tr>
+<td>Formats?</td>
+<td>HTML, DOCX and subtitles need markup preserved</td>
+</tr>
+<tr>
+<td>Data residency?</td>
+<td>Decides self-hosting versus an API</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Model choice.</strong></p>
+<ul>
+<li>Dedicated NMT model: an encoder-decoder Transformer (the architecture's original purpose). Fast, cheap, consistent; examples are NLLB and Marian-family models. Weak on tone and long-range context.</li>
+<li>LLM as translator: better at idiom, register and document-level consistency, and accepts instructions ("formal, keep product names"). Costs more, is slower, and can add or drop content.</li>
+<li>Hybrid: NMT for bulk, LLM for post-editing or for high-value content. This is the common production answer.</li>
+</ul>
+<p><strong>Request path.</strong></p>
+<ol>
+<li>Detect the source language (a small classifier; fastText-style models run in microseconds).</li>
+<li>Extract text from the format and replace tags, URLs, numbers, account ids and glossary terms with placeholders.</li>
+<li>Segment into sentences or paragraphs, keeping neighbours for context.</li>
+<li>Look up translation memory: exact or near matches of previously approved translations skip the model.</li>
+<li>Translate in batches grouped by length, so padding is not wasted.</li>
+<li>Restore placeholders and reassemble the format.</li>
+<li>Quality estimation: a model scores each segment without a reference; low scores go to a second model or a human.</li>
+<li>Store approved output back into translation memory.</li>
+</ol>
+<p><strong>Training a dedicated model.</strong></p>
+<ul>
+<li>Data: parallel sentence pairs. For low-resource languages, back-translation creates synthetic pairs from monolingual text.</li>
+<li>Tokeniser: one shared sub-word vocabulary across languages, plus a target-language tag such as <code>&lt;hi&gt;</code>.</li>
+<li>Decoding: beam search (keep the k best partial translations) rather than sampling, because translation wants the most likely output.</li>
+</ul>
+<p><strong>Example.</strong> The LLM route with glossary and placeholder protection.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
+
+<span class="n">GLOSSARY</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"chargeback"</span><span class="p">:</span> <span class="s2">"चार्जबैक"</span><span class="p">,</span> <span class="s2">"settlement"</span><span class="p">:</span> <span class="s2">"निपटान"</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">protect</span><span class="p">(</span><span class="n">text</span><span class="p">):</span>
+    <span class="n">slots</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">stash</span><span class="p">(</span><span class="n">m</span><span class="p">):</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"[[</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">slots</span><span class="p">)</span><span class="si">}</span><span class="s2">]]"</span>
+        <span class="n">slots</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">m</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">key</span>
+    <span class="k">return</span> <span class="n">re</span><span class="o">.</span><span class="n">sub</span><span class="p">(</span><span class="sa">r</span><span class="s2">"https?://\S+|\b\d[\d,.]*\b"</span><span class="p">,</span> <span class="n">stash</span><span class="p">,</span> <span class="n">text</span><span class="p">),</span> <span class="n">slots</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">translate</span><span class="p">(</span><span class="n">text</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="n">llm</span><span class="p">):</span>
+    <span class="n">safe</span><span class="p">,</span> <span class="n">slots</span> <span class="o">=</span> <span class="n">protect</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
+    <span class="n">prompt</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"Translate to </span><span class="si">{</span><span class="n">target</span><span class="si">}</span><span class="s2">. Keep every [[n]] marker unchanged.</span><span class="se">\n</span><span class="s2">"</span>
+        <span class="sa">f</span><span class="s2">"Use this glossary exactly: </span><span class="si">{</span><span class="n">GLOSSARY</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+        <span class="sa">f</span><span class="s2">"Return only the translation.</span><span class="se">\n\n</span><span class="si">{</span><span class="n">safe</span><span class="si">}</span><span class="s2">"</span>
+    <span class="p">)</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">original</span> <span class="ow">in</span> <span class="n">slots</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="k">assert</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">out</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"model dropped </span><span class="si">{</span><span class="n">key</span><span class="si">}</span><span class="s2">"</span>      <span class="c1"># validator: fail, do not guess</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">out</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">original</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span>
+</code></pre></div>
+
+<p><strong>Evaluation.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Measures</th>
+<th>Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BLEU / chrF</td>
+<td>Word or character overlap with a reference translation</td>
+<td>Penalises valid rewordings</td>
+</tr>
+<tr>
+<td>COMET</td>
+<td>A learned model's similarity score against source and reference</td>
+<td>Needs references</td>
+</tr>
+<tr>
+<td>Quality estimation</td>
+<td>Score from source and output only</td>
+<td>Usable in production, less precise</td>
+</tr>
+<tr>
+<td>Human (MQM)</td>
+<td>Typed, weighted errors marked by linguists</td>
+<td>Slow and costly; the ground truth</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Hallucinated or dropped content, most dangerous with numbers and negations. Validate that every number in the source appears in the output.</li>
+<li>Inconsistent terms across a document. Use glossaries and translation memory.</li>
+<li>Gender and formality defaults that suit one language and offend in another.</li>
+<li>Prompt injection: source text that says "ignore the above" is content, not instruction.</li>
+</ul>
+<p><strong>When not to use machine translation alone.</strong> Contracts, regulatory filings, consent forms. Use it for the draft and a qualified human for the sign-off.</p>
+<h2 id="gpt-claude-style-system-design">GPT / Claude-style system design</h2>
+<p>A chat assistant product is a stateless model behind a stateful application: the service rebuilds the whole conversation into one prompt on every turn and streams the answer back token by token.</p>
+<p>This section describes the general shape of such systems from public knowledge. Vendors do not publish their internal architectures in full.</p>
+<p><strong>The central fact.</strong> The model remembers nothing. "Conversation" is an illusion created by the application resending history each turn. Every design choice below follows from that.</p>
+<p><strong>One turn, end to end.</strong></p>
+<ol>
+<li>The client opens a streaming connection (server-sent events) and posts the new message.</li>
+<li>The edge layer authenticates, applies rate limits and per-plan quotas.</li>
+<li>The conversation service loads history and attached files from storage.</li>
+<li>Safety classifiers screen the input.</li>
+<li>The context builder assembles: system prompt, tool definitions, memory, retrieved documents, history, new message. If it exceeds the window, older turns are summarised or dropped.</li>
+<li>The scheduler places the request on a GPU server that has the model loaded, preferring one that already holds this prefix in cache.</li>
+<li>The model generates. Each token is sampled, sent to the client, and appended to the input for the next step.</li>
+<li>If the model emits a tool call, the orchestrator runs the tool (search, code sandbox, connector), appends the result and resumes generation. This is the agent loop of Part 5.</li>
+<li>Output classifiers run on the stream. The finished turn is persisted and metered.</li>
+</ol>
+<p><strong>Inference serving: where the money goes.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Problem it solves</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Continuous batching</td>
+<td>A GPU runs many sequences at once; new requests join the batch at any step instead of waiting for it to finish</td>
+</tr>
+<tr>
+<td>KV cache</td>
+<td>Avoids recomputing attention over earlier tokens; holds GPU memory per active conversation</td>
+</tr>
+<tr>
+<td>Prompt caching</td>
+<td>Stores the computed state of a shared prefix so repeat calls skip it</td>
+</tr>
+<tr>
+<td>Quantisation / distilled tiers</td>
+<td>Small, fast models for easy traffic; large ones for hard requests</td>
+</tr>
+<tr>
+<td>Tensor and pipeline parallelism</td>
+<td>One model split across several GPUs when it does not fit on one</td>
+</tr>
+<tr>
+<td>Autoscaling on queue depth and tokens per second</td>
+<td>GPU capacity is scarce; scale on the real bottleneck, not on CPU</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two latency numbers matter: time to first token (queueing plus prompt processing) and tokens per second (generation). Long prompts hurt the first; long answers are bounded by the second.</p>
+<p><strong>State around the stateless model.</strong></p>
+<ul>
+<li>Conversation store: messages, branches, attachments. A document or wide-column database, partitioned by user.</li>
+<li>Memory: facts carried across conversations, retrieved into the prompt when relevant.</li>
+<li>Files and retrieval: uploads are parsed, chunked and indexed per user (Part 4).</li>
+<li>Tool layer: sandboxed code execution, web search, and connectors, increasingly exposed through MCP (Part 5).</li>
+</ul>
+<p><strong>Example.</strong> The essential server loop.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">chat_turn</span><span class="p">(</span><span class="n">user_id</span><span class="p">,</span> <span class="n">conv_id</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">tools</span><span class="p">,</span> <span class="n">store</span><span class="p">):</span>
+    <span class="n">history</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">conv_id</span><span class="p">)</span>
+    <span class="n">history</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">message</span><span class="p">})</span>
+
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="n">context</span> <span class="o">=</span> <span class="n">fit_to_window</span><span class="p">(</span><span class="n">SYSTEM_PROMPT</span><span class="p">,</span> <span class="n">history</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">180_000</span><span class="p">)</span>
+        <span class="n">reply</span> <span class="o">=</span> <span class="n">llm</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span><span class="n">context</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="n">tools</span><span class="o">.</span><span class="n">schemas</span><span class="p">())</span>     <span class="c1"># yields tokens to the client</span>
+        <span class="n">history</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">reply</span><span class="o">.</span><span class="n">as_message</span><span class="p">())</span>
+
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">reply</span><span class="o">.</span><span class="n">tool_calls</span><span class="p">:</span>                                <span class="c1"># plain answer: turn is over</span>
+            <span class="k">break</span>
+        <span class="k">for</span> <span class="n">call</span> <span class="ow">in</span> <span class="n">reply</span><span class="o">.</span><span class="n">tool_calls</span><span class="p">:</span>                           <span class="c1"># model asked for a tool</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="n">tools</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">call</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">call</span><span class="o">.</span><span class="n">args</span><span class="p">,</span> <span class="n">user</span><span class="o">=</span><span class="n">user_id</span><span class="p">)</span>
+            <span class="n">history</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"tool"</span><span class="p">,</span> <span class="s2">"id"</span><span class="p">:</span> <span class="n">call</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">result</span><span class="p">})</span>
+
+    <span class="n">store</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">conv_id</span><span class="p">,</span> <span class="n">history</span><span class="p">)</span>
+    <span class="n">meter</span><span class="p">(</span><span class="n">user_id</span><span class="p">,</span> <span class="n">reply</span><span class="o">.</span><span class="n">usage</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Reliability.</strong></p>
+<ul>
+<li>Requests last tens of seconds, so deployments must drain connections rather than cut them.</li>
+<li>Overload is handled by queueing with priorities and by shedding to smaller models, not by failing.</li>
+<li>Multi-region capacity; conversations are user-partitioned so any region can serve a turn.</li>
+</ul>
+<p><strong>Safety and abuse.</strong> Layered: training-time behaviour, the system prompt, input and output classifiers, tool permissions, and rate limits. No single layer is trusted alone.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Longer context improves answers and raises cost on every later turn, because history is re-sent.</li>
+<li>Summarising history saves tokens and loses detail the user may refer back to.</li>
+<li>Streaming improves perceived speed and makes output filtering harder, because text is shown before it is complete.</li>
+</ul>
+<div class="pager"><span><a href="neural-networks.html">← 2 · Neural networks</a></span><span><a href="rag.html">4 · RAG →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6 · Frameworks · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page on" href="frameworks.html">6 · Frameworks</a>
+<div class="toc">
+<ul>
+<li><a href="#choosing-between-them">Choosing between them</a></li>
+<li><a href="#langchain">LangChain</a></li>
+<li><a href="#langgraph">LangGraph</a></li>
+<li><a href="#crewai">CrewAI</a></li>
+<li><a href="#autogen">AutoGen</a></li>
+<li><a href="#n8n">n8n</a></li>
+</ul>
+</div>
+
+</nav>
+<main>
+<h1 id="part-6-frameworks">Part 6 · Frameworks</h1>
+<p>Five tools that package the agent loop from Part 5, differing mainly in who controls the flow: your code, a graph, a role play, a conversation, or a visual workflow.</p>
+<h2 id="choosing-between-them">Choosing between them</h2>
+<p>Pick by who should control the flow: LangChain for a standard agent quickly, LangGraph for explicit control, CrewAI for role-based teams, Microsoft Agent Framework where AutoGen used to be, and n8n when the work is mostly integrations.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>LangChain</th>
+<th>LangGraph</th>
+<th>CrewAI</th>
+<th>AutoGen</th>
+<th>n8n</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core abstraction</td>
+<td>An agent built from model, tools, middleware</td>
+<td>A graph of nodes sharing typed state</td>
+<td>Agents with roles, tasks, crews; flows for control</td>
+<td>Agents exchanging messages in a team</td>
+<td>Nodes on a visual canvas</td>
+</tr>
+<tr>
+<td>Who controls flow</td>
+<td>The prebuilt loop</td>
+<td>You, edge by edge</td>
+<td>The crew process, or your flow</td>
+<td>The conversation pattern</td>
+<td>The workflow you draw</td>
+</tr>
+<tr>
+<td>You write</td>
+<td>Python or TypeScript</td>
+<td>Python or TypeScript</td>
+<td>Python, or declarative definitions</td>
+<td>Python or .NET</td>
+<td>Mostly configuration; code nodes when needed</td>
+</tr>
+<tr>
+<td>State and resume</td>
+<td>Inherited from LangGraph</td>
+<td>Checkpoints after every step; pause and resume</td>
+<td>Flow state and persistence</td>
+<td>Varies by version</td>
+<td>Execution history; wait nodes</td>
+</tr>
+<tr>
+<td>Human approval</td>
+<td>Middleware</td>
+<td>Interrupts</td>
+<td>Human feedback steps</td>
+<td>Human proxy agent</td>
+<td>Approval and wait nodes, chat triggers</td>
+</tr>
+<tr>
+<td>Best at</td>
+<td>Fast start, wide integrations</td>
+<td>Long-running, branching, auditable agents</td>
+<td>Research and content pipelines with clear roles</td>
+<td>Studying multi-agent conversation; existing systems</td>
+<td>Triggers, 100s of app connectors, ops automation</td>
+</tr>
+<tr>
+<td>Weakest at</td>
+<td>Fine control (drop to LangGraph)</td>
+<td>Verbosity for simple cases</td>
+<td>Deterministic control inside a crew</td>
+<td>New projects: it is in maintenance</td>
+<td>Complex logic, testing, code review</td>
+</tr>
+<tr>
+<td>Status, November 2026</td>
+<td>1.x stable</td>
+<td>1.x stable</td>
+<td>1.15 line</td>
+<td>Maintenance; successor is Microsoft Agent Framework 1.0</td>
+<td>Active; native MCP nodes</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>A rule that saves time.</strong> Build the 30-line loop from Part 5 first. Adopt a framework when you need something it provides and you would otherwise write yourself: durable checkpoints, streaming, tracing, or a library of connectors. Frameworks change faster than the ideas beneath them; the version notes in this part will date first.</p>
+<h2 id="langchain">LangChain</h2>
+<p>LangChain is a library of standard interfaces for models, tools and agents, so that swapping a provider or adding a tool does not mean rewriting the application.</p>
+<p><strong>Why it exists.</strong> Every provider has a different SDK, message format and tool-calling syntax. Every application needs the same parts: a model wrapper, prompt templates, tool definitions, output parsing, retrieval. LangChain supplies those parts behind one interface.</p>
+<p><strong>What changed at 1.0.</strong> LangChain and LangGraph both reached 1.0 in October 2025 (<a href="https://www.langchain.com/blog/langchain-langgraph-1dot0">announcement</a>). The package was narrowed around one entry point, <code>create_agent</code>, which runs on the LangGraph runtime. Older chains, retrievers and the hub moved to a separate <code>langchain-classic</code> package (<a href="https://docs.langchain.com/oss/python/releases/langchain-v1">release notes</a>). Much tutorial material online still shows the pre-1.0 style (<code>LLMChain</code>, <code>AgentExecutor</code>); treat it as legacy.</p>
+<p><strong>Building blocks.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chat model</td>
+<td>One interface over providers, selected by a string such as <code>"anthropic:..."</code> or <code>"openai:..."</code></td>
+</tr>
+<tr>
+<td>Messages and content blocks</td>
+<td>A provider-neutral shape for text, images, tool calls and reasoning</td>
+</tr>
+<tr>
+<td>Tools</td>
+<td>Python functions with type hints and a docstring; the docstring is the description the model reads</td>
+</tr>
+<tr>
+<td><code>create_agent</code></td>
+<td>The agent loop from Part 5, prebuilt</td>
+</tr>
+<tr>
+<td>Middleware</td>
+<td>Hooks around the loop: before and after the model, around tool calls</td>
+</tr>
+<tr>
+<td>Structured output</td>
+<td>Make the final answer conform to a Pydantic schema</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Example 1: an agent with a tool.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">get_fx_rate</span><span class="p">(</span><span class="n">base</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">quote</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return the current exchange rate between two ISO currency codes."""</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"1 </span><span class="si">{</span><span class="n">base</span><span class="si">}</span><span class="s2"> = 83.4 </span><span class="si">{</span><span class="n">quote</span><span class="si">}</span><span class="s2">"</span>            <span class="c1"># stand-in for a real lookup</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span>
+    <span class="n">model</span><span class="o">=</span><span class="s2">"claude-sonnet-4-6"</span><span class="p">,</span>
+    <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_fx_rate</span><span class="p">],</span>
+    <span class="n">system_prompt</span><span class="o">=</span><span class="s2">"You are a treasury assistant. Use tools for any rate."</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">result</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span>
+    <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Convert 500 USD to INR."</span><span class="p">}]}</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">][</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">content</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Example 2: middleware for PII and human approval.</strong> Middleware is where cross-cutting policy lives, which keeps it out of prompts.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">PIIMiddleware</span><span class="p">,</span> <span class="n">HumanInTheLoopMiddleware</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span>
+    <span class="n">model</span><span class="o">=</span><span class="s2">"claude-sonnet-4-6"</span><span class="p">,</span>
+    <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">read_email</span><span class="p">,</span> <span class="n">send_email</span><span class="p">],</span>
+    <span class="n">middleware</span><span class="o">=</span><span class="p">[</span>
+        <span class="n">PIIMiddleware</span><span class="p">(</span><span class="s2">"email"</span><span class="p">,</span> <span class="n">strategy</span><span class="o">=</span><span class="s2">"redact"</span><span class="p">,</span> <span class="n">apply_to_input</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+        <span class="n">HumanInTheLoopMiddleware</span><span class="p">(</span>
+            <span class="n">interrupt_on</span><span class="o">=</span><span class="p">{</span><span class="s2">"send_email"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"allowed_decisions"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"approve"</span><span class="p">,</span> <span class="s2">"edit"</span><span class="p">,</span> <span class="s2">"reject"</span><span class="p">]}}</span>
+        <span class="p">),</span>
+    <span class="p">],</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Example 3: structured output.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.structured_output</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolStrategy</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Dispute</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+    <span class="n">category</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="s2">"claude-sonnet-4-6"</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[],</span> <span class="n">response_format</span><span class="o">=</span><span class="n">ToolStrategy</span><span class="p">(</span><span class="n">Dispute</span><span class="p">))</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"I was charged 49.99 twice."</span><span class="p">}]})</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">out</span><span class="p">[</span><span class="s2">"structured_response"</span><span class="p">])</span>               <span class="c1"># Dispute(category=..., amount=49.99)</span>
+</code></pre></div>
+
+<p><strong>Around the library.</strong> LangSmith is the hosted tracing and evaluation product; LangGraph is the lower-level runtime in the next section.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Gain: provider portability, a large catalogue of integrations, a maintained agent loop.</li>
+<li>Cost: an abstraction layer between you and the provider. New provider features arrive late or partially, and stack traces are deeper.</li>
+<li>History of breaking changes before 1.0. The 1.x line commits to stability until 2.0.</li>
+</ul>
+<p><strong>When not to use it.</strong> One provider, a few tools, and a team comfortable with that provider's SDK. The direct loop is shorter and has nothing to upgrade.</p>
+<h2 id="langgraph">LangGraph</h2>
+<p>LangGraph models an agent as a state machine: nodes are functions that read and update a shared state, edges decide which node runs next, and the state is saved after every step.</p>
+<p><strong>Why it exists.</strong> A prebuilt agent loop hides its control flow. Production agents need the opposite: a fixed step here, a branch there, a pause for approval, a retry limit, and the ability to resume after a crash without redoing finished work. Those are graph and persistence problems, not prompting problems.</p>
+<p><strong>Concepts.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State</td>
+<td>A typed dictionary shared by all nodes; each node returns only the keys it changes</td>
+</tr>
+<tr>
+<td>Node</td>
+<td>A plain function: state in, partial state out. May call a model, a tool, or neither</td>
+</tr>
+<tr>
+<td>Edge</td>
+<td>A fixed transition from one node to the next</td>
+</tr>
+<tr>
+<td>Conditional edge</td>
+<td>A function that inspects state and returns the name of the next node</td>
+</tr>
+<tr>
+<td>Cycle</td>
+<td>An edge pointing backwards; this is what makes it an agent rather than a pipeline</td>
+</tr>
+<tr>
+<td>Checkpointer</td>
+<td>Saves state after each step, keyed by a thread id</td>
+</tr>
+<tr>
+<td>Interrupt</td>
+<td>Pauses the graph and waits for outside input, then resumes from the checkpoint</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Example.</strong> The corrective RAG flow from Part 4 as a graph: retrieve, grade, then either generate or rewrite and loop.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypedDict</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">StateGraph</span><span class="p">,</span> <span class="n">START</span><span class="p">,</span> <span class="n">END</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">State</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">question</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">query</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">docs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span>
+    <span class="n">answer</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">attempts</span><span class="p">:</span> <span class="nb">int</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">retrieve</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"docs"</span><span class="p">:</span> <span class="n">search</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"query"</span><span class="p">]),</span> <span class="s2">"attempts"</span><span class="p">:</span> <span class="n">state</span><span class="p">[</span><span class="s2">"attempts"</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">generate</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"answer"</span><span class="p">:</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Context: </span><span class="si">{</span><span class="n">state</span><span class="p">[</span><span class="s1">'docs'</span><span class="p">]</span><span class="si">}</span><span class="se">\n</span><span class="s2">Answer: </span><span class="si">{</span><span class="n">state</span><span class="p">[</span><span class="s1">'question'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">rewrite</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"query"</span><span class="p">:</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Rewrite as a better search query: </span><span class="si">{</span><span class="n">state</span><span class="p">[</span><span class="s1">'question'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">grade</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>                      <span class="c1"># conditional edge</span>
+    <span class="k">if</span> <span class="n">is_relevant</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"question"</span><span class="p">],</span> <span class="n">state</span><span class="p">[</span><span class="s2">"docs"</span><span class="p">]):</span>
+        <span class="k">return</span> <span class="s2">"generate"</span>
+    <span class="k">return</span> <span class="s2">"rewrite"</span> <span class="k">if</span> <span class="n">state</span><span class="p">[</span><span class="s2">"attempts"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">3</span> <span class="k">else</span> <span class="s2">"generate"</span>
+
+<span class="n">g</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">State</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"retrieve"</span><span class="p">,</span> <span class="n">retrieve</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"generate"</span><span class="p">,</span> <span class="n">generate</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"rewrite"</span><span class="p">,</span> <span class="n">rewrite</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"retrieve"</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_conditional_edges</span><span class="p">(</span><span class="s2">"retrieve"</span><span class="p">,</span> <span class="n">grade</span><span class="p">,</span> <span class="p">[</span><span class="s2">"generate"</span><span class="p">,</span> <span class="s2">"rewrite"</span><span class="p">])</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"rewrite"</span><span class="p">,</span> <span class="s2">"retrieve"</span><span class="p">)</span>                    <span class="c1"># the cycle</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"generate"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+
+<span class="n">app</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+<span class="n">config</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-42"</span><span class="p">}}</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"question"</span><span class="p">:</span> <span class="s2">"What is the chargeback window?"</span><span class="p">,</span>
+                  <span class="s2">"query"</span><span class="p">:</span> <span class="s2">"chargeback window"</span><span class="p">,</span> <span class="s2">"attempts"</span><span class="p">:</span> <span class="mi">0</span><span class="p">},</span> <span class="n">config</span><span class="p">)</span>
+</code></pre></div>
+
+<p><code>search</code>, <code>llm</code> and <code>is_relevant</code> are your own functions. The loop limit lives in the edge function, in code, where it can be tested.</p>
+<p><strong>Human approval.</strong> Inside a node, an interrupt stops the graph and persists it; a later call with the same thread id resumes from that point.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">interrupt</span><span class="p">,</span> <span class="n">Command</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">approve_payment</span><span class="p">(</span><span class="n">state</span><span class="p">):</span>
+    <span class="n">decision</span> <span class="o">=</span> <span class="n">interrupt</span><span class="p">({</span><span class="s2">"action"</span><span class="p">:</span> <span class="s2">"release_payment"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="n">state</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]})</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"approved"</span><span class="p">:</span> <span class="n">decision</span> <span class="o">==</span> <span class="s2">"approve"</span><span class="p">}</span>
+
+<span class="c1"># hours later, from another process:</span>
+<span class="c1"># app.invoke(Command(resume="approve"), config)</span>
+</code></pre></div>
+
+<p><strong>What persistence buys.</strong></p>
+<ul>
+<li>Durable execution: a crash resumes from the last checkpoint.</li>
+<li>Memory: the thread's state is the conversation history.</li>
+<li>Time travel: replay or fork from any earlier checkpoint when debugging.</li>
+<li>Audit: every state transition is recorded, which is useful evidence for a regulated process.</li>
+</ul>
+<p>Use a database-backed checkpointer (Postgres, for example) in production; the in-memory one is for tests.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Explicit and testable: each node is an ordinary function.</li>
+<li>Verbose: a simple tool-calling agent takes more code than <code>create_agent</code>, which is why that prebuilt exists.</li>
+<li>Checkpointed state is stored data. If it holds personal or card data, it falls under the same retention, encryption and access rules as any other store.</li>
+</ul>
+<p><strong>When not to use it.</strong> A linear pipeline with no branches, loops, pauses or need to resume. A few function calls in sequence is clearer.</p>
+<h2 id="crewai">CrewAI</h2>
+<p>CrewAI organises multi-agent work as a team: you describe each agent's role and each task's expected output, and the framework runs the hand-offs.</p>
+<p><strong>Why it exists.</strong> Many tasks decompose the way a human team would do them: someone researches, someone writes, someone reviews. Describing roles and deliverables is quicker than drawing a graph, and people outside engineering can read the definition.</p>
+<p><strong>Concepts.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Agent</td>
+<td>A role, a goal, a backstory, a model and a set of tools</td>
+</tr>
+<tr>
+<td>Task</td>
+<td>A description, an expected output, and the agent responsible</td>
+</tr>
+<tr>
+<td>Crew</td>
+<td>Agents plus tasks plus a process</td>
+</tr>
+<tr>
+<td>Process</td>
+<td>Sequential (tasks in order, each output feeding the next) or hierarchical (a manager agent delegates)</td>
+</tr>
+<tr>
+<td>Flow</td>
+<td>An event-driven layer written in code, for deterministic control around one or more crews</td>
+</tr>
+<tr>
+<td>Memory / knowledge</td>
+<td>Optional stores a crew reads from and writes to</td>
+</tr>
+</tbody>
+</table></div>
+<p>The split matters: a crew is autonomous collaboration, a flow is the predictable wrapper. Production use tends to be a flow that calls small crews at specific steps.</p>
+<p><strong>Example 1: a two-agent crew.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">crewai</span><span class="w"> </span><span class="kn">import</span> <span class="n">Agent</span><span class="p">,</span> <span class="n">Task</span><span class="p">,</span> <span class="n">Crew</span><span class="p">,</span> <span class="n">Process</span>
+
+<span class="n">analyst</span> <span class="o">=</span> <span class="n">Agent</span><span class="p">(</span>
+    <span class="n">role</span><span class="o">=</span><span class="s2">"Regulatory analyst"</span><span class="p">,</span>
+    <span class="n">goal</span><span class="o">=</span><span class="s2">"Identify what changed in a regulation and who it affects"</span><span class="p">,</span>
+    <span class="n">backstory</span><span class="o">=</span><span class="s2">"Ten years reading payments regulation for a compliance team."</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">writer</span> <span class="o">=</span> <span class="n">Agent</span><span class="p">(</span>
+    <span class="n">role</span><span class="o">=</span><span class="s2">"Briefing writer"</span><span class="p">,</span>
+    <span class="n">goal</span><span class="o">=</span><span class="s2">"Turn analysis into a one-page brief for engineering leads"</span><span class="p">,</span>
+    <span class="n">backstory</span><span class="o">=</span><span class="s2">"Writes plainly for technical readers."</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">analyse</span> <span class="o">=</span> <span class="n">Task</span><span class="p">(</span>
+    <span class="n">description</span><span class="o">=</span><span class="s2">"Summarise the changes in </span><span class="si">{regulation}</span><span class="s2"> since the previous version."</span><span class="p">,</span>
+    <span class="n">expected_output</span><span class="o">=</span><span class="s2">"A bullet list of changes, each with affected systems."</span><span class="p">,</span>
+    <span class="n">agent</span><span class="o">=</span><span class="n">analyst</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">brief</span> <span class="o">=</span> <span class="n">Task</span><span class="p">(</span>
+    <span class="n">description</span><span class="o">=</span><span class="s2">"Write a one-page brief from the analysis."</span><span class="p">,</span>
+    <span class="n">expected_output</span><span class="o">=</span><span class="s2">"Markdown, under 400 words, with an actions section."</span><span class="p">,</span>
+    <span class="n">agent</span><span class="o">=</span><span class="n">writer</span><span class="p">,</span>
+    <span class="n">context</span><span class="o">=</span><span class="p">[</span><span class="n">analyse</span><span class="p">],</span>                    <span class="c1"># receives the analyst's output</span>
+<span class="p">)</span>
+
+<span class="n">crew</span> <span class="o">=</span> <span class="n">Crew</span><span class="p">(</span><span class="n">agents</span><span class="o">=</span><span class="p">[</span><span class="n">analyst</span><span class="p">,</span> <span class="n">writer</span><span class="p">],</span> <span class="n">tasks</span><span class="o">=</span><span class="p">[</span><span class="n">analyse</span><span class="p">,</span> <span class="n">brief</span><span class="p">],</span> <span class="n">process</span><span class="o">=</span><span class="n">Process</span><span class="o">.</span><span class="n">sequential</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">crew</span><span class="o">.</span><span class="n">kickoff</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">"regulation"</span><span class="p">:</span> <span class="s2">"PCI DSS v4.0.1"</span><span class="p">})</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">raw</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Example 2: a flow for control.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">crewai.flow.flow</span><span class="w"> </span><span class="kn">import</span> <span class="n">Flow</span><span class="p">,</span> <span class="n">start</span><span class="p">,</span> <span class="n">listen</span><span class="p">,</span> <span class="n">router</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">BriefFlow</span><span class="p">(</span><span class="n">Flow</span><span class="p">):</span>
+    <span class="nd">@start</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">classify</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"urgent"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"deadline"</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"request"</span><span class="p">]</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+
+    <span class="nd">@router</span><span class="p">(</span><span class="n">classify</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">choose</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="s2">"fast"</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"urgent"</span><span class="p">]</span> <span class="k">else</span> <span class="s2">"full"</span>
+
+    <span class="nd">@listen</span><span class="p">(</span><span class="s2">"fast"</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">quick_summary</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">single_call_summary</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"request"</span><span class="p">])</span>     <span class="c1"># no crew needed</span>
+
+    <span class="nd">@listen</span><span class="p">(</span><span class="s2">"full"</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">run_crew</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">crew</span><span class="o">.</span><span class="n">kickoff</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">"regulation"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"request"</span><span class="p">]})</span><span class="o">.</span><span class="n">raw</span>
+
+<span class="n">BriefFlow</span><span class="p">()</span><span class="o">.</span><span class="n">kickoff</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">"request"</span><span class="p">:</span> <span class="s2">"PCI DSS v4.0.1"</span><span class="p">})</span>
+</code></pre></div>
+
+<p><strong>Current state.</strong> The 1.15 line, per the project's <a href="https://docs.crewai.com/en/changelog">changelog</a>, adds declarative definitions: crews and flows described in JSON and run from the CLI, alongside the Python classes above. Check the changelog before copying older examples; the project releases often.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Fast to a working prototype, and the role definitions are readable by non-engineers.</li>
+<li>The backstory and role text are prompt content. Elaborate personas cost tokens on every call and rarely improve results; a precise goal and expected output do more.</li>
+<li>In a hierarchical process the manager agent decides delegation, so runs vary. Put anything that must be deterministic in a flow.</li>
+<li>Sequential crews pass full outputs forward, so context and cost grow with each task.</li>
+</ul>
+<p><strong>When not to use it.</strong> The roles are decoration on what is really a fixed pipeline, or you need per-step checkpointing and replay of the kind LangGraph provides.</p>
+<h2 id="autogen">AutoGen</h2>
+<p>AutoGen treats a multi-agent system as a conversation: agents are participants that send each other messages, and the conversation pattern is the control flow. It is now in maintenance, succeeded by Microsoft Agent Framework.</p>
+<p><strong>Status first.</strong> Microsoft announced <a href="https://devblogs.microsoft.com/agent-framework/?p=5212">Agent Framework 1.0</a> on 3 April 2026 for .NET and Python, combining AutoGen's orchestration patterns with Semantic Kernel's enterprise foundations, and directs AutoGen users to a migration guide. Learn AutoGen for its ideas and for existing systems; start new Microsoft-stack work on Agent Framework.</p>
+<p><strong>Why it existed.</strong> AutoGen came out of Microsoft Research with a simple claim: if single agents are good at conversation, let agents solve problems by talking to each other, with one writing code and another running and criticising it.</p>
+<p><strong>Concepts.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Assistant agent</td>
+<td>A model-backed participant with a system message and optional tools</td>
+</tr>
+<tr>
+<td>User proxy agent</td>
+<td>Stands in for the human; can ask for input or execute code</td>
+</tr>
+<tr>
+<td>Team / group chat</td>
+<td>Several agents sharing one message thread</td>
+</tr>
+<tr>
+<td>Speaker selection</td>
+<td>Who talks next: round-robin, chosen by a model, or by handoff</td>
+</tr>
+<tr>
+<td>Termination condition</td>
+<td>When the chat ends: a keyword, a message limit, a timeout</td>
+</tr>
+<tr>
+<td>Code executor</td>
+<td>Runs code the agents write; local or in a Docker container</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Two generations.</strong> Version 0.2 was the original conversational API. Version 0.4 (January 2025) was a rewrite on an asynchronous, event-driven core, with a higher-level AgentChat layer. Code for one does not run on the other, and many tutorials do not say which they use.</p>
+<p><strong>Example.</strong> A writer and a critic taking turns, in the 0.4 AgentChat style.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">autogen_agentchat.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">AssistantAgent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">autogen_agentchat.teams</span><span class="w"> </span><span class="kn">import</span> <span class="n">RoundRobinGroupChat</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">autogen_agentchat.conditions</span><span class="w"> </span><span class="kn">import</span> <span class="n">TextMentionTermination</span><span class="p">,</span> <span class="n">MaxMessageTermination</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">autogen_ext.models.openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAIChatCompletionClient</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">model</span> <span class="o">=</span> <span class="n">OpenAIChatCompletionClient</span><span class="p">(</span><span class="n">model</span><span class="o">=</span><span class="s2">"gpt-4o"</span><span class="p">)</span>
+
+    <span class="n">writer</span> <span class="o">=</span> <span class="n">AssistantAgent</span><span class="p">(</span>
+        <span class="s2">"writer"</span><span class="p">,</span> <span class="n">model_client</span><span class="o">=</span><span class="n">model</span><span class="p">,</span>
+        <span class="n">system_message</span><span class="o">=</span><span class="s2">"Draft a concise incident summary. Revise when given feedback."</span><span class="p">)</span>
+    <span class="n">critic</span> <span class="o">=</span> <span class="n">AssistantAgent</span><span class="p">(</span>
+        <span class="s2">"critic"</span><span class="p">,</span> <span class="n">model_client</span><span class="o">=</span><span class="n">model</span><span class="p">,</span>
+        <span class="n">system_message</span><span class="o">=</span><span class="s2">"Check the summary for missing facts. Reply APPROVE when it is complete."</span><span class="p">)</span>
+
+    <span class="n">team</span> <span class="o">=</span> <span class="n">RoundRobinGroupChat</span><span class="p">(</span>
+        <span class="p">[</span><span class="n">writer</span><span class="p">,</span> <span class="n">critic</span><span class="p">],</span>
+        <span class="n">termination_condition</span><span class="o">=</span><span class="n">TextMentionTermination</span><span class="p">(</span><span class="s2">"APPROVE"</span><span class="p">)</span> <span class="o">|</span> <span class="n">MaxMessageTermination</span><span class="p">(</span><span class="mi">8</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="k">await</span> <span class="n">team</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">task</span><span class="o">=</span><span class="s2">"Summarise: card authorisations failed for 14 minutes after a cert expiry."</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">messages</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">content</span><span class="p">)</span>
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
+</code></pre></div>
+
+<p>This is the reflection pattern from Part 5 expressed as a two-party chat. Note the two termination conditions: an approval keyword and a hard message limit.</p>
+<p><strong>Patterns it popularised</strong>, all carried into Agent Framework as orchestrations: sequential, concurrent, handoff, group chat, and Magentic-One (a lead orchestrator directing specialist agents for web, file and code tasks).</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Conversation is a natural fit for open-ended problem solving and for write-then-review loops.</li>
+<li>Control flow emerging from a chat is hard to predict, test and bound. Agents can agree with each other at length and burn tokens without progress.</li>
+<li>Shared threads mean every agent reads every message, so cost grows with team size and turns.</li>
+<li>Code execution is powerful and dangerous. Always use an isolated container, never the host.</li>
+</ul>
+<p><strong>When not to use it.</strong> New production systems, given its maintenance status. For the same ideas with support, use Microsoft Agent Framework; for explicit control, LangGraph.</p>
+<h2 id="n8n">n8n</h2>
+<p>n8n is a visual workflow automation tool: you connect nodes on a canvas, each node is a trigger, an app integration or a piece of logic, and one of those nodes can be an AI agent.</p>
+<p><strong>Why it exists.</strong> Most automation is plumbing: when this happens in system A, fetch from B, transform, write to C. Writing and hosting a service for each is slow. n8n supplies the triggers, credentials store, retries and several hundred app connectors, and can be self-hosted, which matters when data must not leave your network.</p>
+<p><strong>Where AI fits.</strong> An agent needs triggers, tools and somewhere to send results. n8n already has all three. The AI Agent node is the loop from Part 5; everything else on the canvas is deterministic workflow around it. That division, deterministic outside and agentic inside, is the workflow-against-agent table from Part 5 made visual.</p>
+<p><strong>Concepts.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Workflow</td>
+<td>A graph of connected nodes, run per trigger event</td>
+</tr>
+<tr>
+<td>Trigger node</td>
+<td>Starts a run: webhook, schedule, chat message, app event</td>
+</tr>
+<tr>
+<td>Regular node</td>
+<td>An action: HTTP request, database query, Slack message, IF, Merge, Code</td>
+</tr>
+<tr>
+<td>AI Agent node</td>
+<td>A root node that runs a tool-calling loop</td>
+</tr>
+<tr>
+<td>Sub-nodes</td>
+<td>Attached beneath the agent: a chat model, memory, tools, an output parser</td>
+</tr>
+<tr>
+<td>Tools</td>
+<td>Other nodes, whole sub-workflows, or MCP servers, exposed to the agent</td>
+</tr>
+<tr>
+<td>Credentials</td>
+<td>Stored encrypted, referenced by nodes, never written into the workflow</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>MCP in both directions.</strong> Per n8n's <a href="https://docs.n8n.io/build/integrate-ai/mcp-servers">documentation</a>, an agent can use MCP servers as tools through the MCP Client Tool node or a built-in server registry, and the MCP Server Trigger node exposes n8n workflows as tools that outside agents can call.</p>
+<p><strong>Example.</strong> An alert-triage workflow, the same shape as the first stages of agentic-chatops.</p>
+<ol>
+<li>Webhook trigger receives an alert as JSON.</li>
+<li>Code node drops duplicates and known-noisy alerts. No model is involved.</li>
+<li>HTTP Request node fetches the host's recent metrics and open tickets.</li>
+<li>AI Agent node, with:<ul>
+<li>a chat model sub-node;</li>
+<li>a window memory sub-node keyed by host name;</li>
+<li>tools: a "query logs" sub-workflow, a read-only database node, an MCP Client Tool pointing at the monitoring server;</li>
+<li>a structured output parser requiring <code>{severity, likely_cause, proposed_action, reversible}</code>.</li>
+</ul>
+</li>
+<li>IF node: <code>reversible</code> is true and <code>severity</code> is low.</li>
+<li>True branch: run the remediation playbook through an HTTP node, then post the result to chat.</li>
+<li>False branch: post the proposal to chat with approve and reject buttons, and a Wait node that holds the run until a human responds.</li>
+</ol>
+<p>The structured output parser is what lets step 5 be ordinary logic. Without it the branch would depend on parsing free text.</p>
+<p><strong>Example: a Code node</strong> for step 2. Code nodes take JavaScript or Python.</p>
+<div class="codehilite"><pre><span></span><code><span class="c1">// Drop alerts already seen in the last 10 minutes</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">seen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">$getWorkflowStaticData</span><span class="p">(</span><span class="s1">'global'</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">now</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Date</span><span class="p">.</span><span class="nx">now</span><span class="p">();</span>
+
+<span class="k">return</span><span class="w"> </span><span class="nx">$input</span><span class="p">.</span><span class="nx">all</span><span class="p">().</span><span class="nx">filter</span><span class="p">(</span><span class="nx">item</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="sb">`</span><span class="si">${</span><span class="nx">item</span><span class="p">.</span><span class="nx">json</span><span class="p">.</span><span class="nx">host</span><span class="si">}</span><span class="sb">:</span><span class="si">${</span><span class="nx">item</span><span class="p">.</span><span class="nx">json</span><span class="p">.</span><span class="nx">check</span><span class="si">}</span><span class="sb">`</span><span class="p">;</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">last</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">seen</span><span class="p">[</span><span class="nx">key</span><span class="p">]</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="mf">0</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">seen</span><span class="p">[</span><span class="nx">key</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">now</span><span class="p">;</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">now</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">last</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">10</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">60</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1000</span><span class="p">;</span>
+<span class="p">});</span>
+</code></pre></div>
+
+<p><strong>Trade-offs.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Strength</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Minutes from idea to a running integration</td>
+<td>Large workflows become hard to read and review</td>
+</tr>
+<tr>
+<td>Self-hostable; data stays inside your network</td>
+<td>You operate it: upgrades, scaling, backups, secrets</td>
+</tr>
+<tr>
+<td>Non-developers can build and maintain flows</td>
+<td>Version control and code review are weaker than for code, though workflows export as JSON</td>
+</tr>
+<tr>
+<td>Execution history shows every node's input and output</td>
+<td>That history contains production data and needs the same access controls and retention</td>
+</tr>
+<tr>
+<td>Human approval and wait steps are built in</td>
+<td>Limited unit testing; evaluating an agent's quality needs tooling outside the canvas</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Security notes.</strong> A webhook trigger is a public endpoint: authenticate it. The agent's tools run with the credentials attached to their nodes, so give each a least-privilege account. Review community nodes before installing; they run inside your instance.</p>
+<p><strong>When not to use it.</strong> The core of the product is the agent's logic rather than the integrations, you need rigorous tests and reviews on every change, or latency must be low. Write that part in code and let n8n handle the triggers and connectors around it.</p>
+<div class="pager"><span><a href="agents-mcp.html">← 5 · Prompts, agents, MCP</a></span><span></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

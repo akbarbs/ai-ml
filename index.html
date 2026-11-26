@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Overview · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page on" href="index.html">Overview</a>
+<div class="toc">
+<ul>
+<li><a href="#map">Map</a></li>
+<li><a href="#the-one-idea-underneath">The one idea underneath</a></li>
+<li><a href="#sources">Sources</a></li>
+</ul>
+</div>
+
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="aiml-from-first-principles">AI/ML from First Principles</h1>
+<p>Twenty-six topics, from a straight line fitted to data up to agents that call tools, each built from the problem it solves and each with a worked example.</p>
+<h2 id="map">Map</h2>
+<p>Read the parts in order; each part uses only ideas from the parts before it.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Topics</th>
+<th>The question it answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="classical-ml.html">1 · Classical ML</a></td>
+<td>Discriminative vs generative, linear regression, logistic regression, support vector machines</td>
+<td>How does a machine learn anything from examples?</td>
+</tr>
+<tr>
+<td><a href="neural-networks.html">2 · Neural networks</a></td>
+<td>Neural networks, deep networks, convolutional networks, Transformers</td>
+<td>How does it learn its own features, for images and for language?</td>
+</tr>
+<tr>
+<td><a href="llm-system-design.html">3 · LLMs &amp; system design</a></td>
+<td>LLM design, tuning techniques, generative AI system design, translation system, GPT / Claude-style system</td>
+<td>How is a language model built, adapted and served?</td>
+</tr>
+<tr>
+<td><a href="rag.html">4 · RAG</a></td>
+<td>RAG, multi-vector and multimodal RAG, decision-making RAG, structured RAG</td>
+<td>How does a model answer from facts it was never trained on?</td>
+</tr>
+<tr>
+<td><a href="agents-mcp.html">5 · Prompts, agents, MCP</a></td>
+<td>Prompt types, agentic AI, agentic patterns, the agentic-chatops repository, MCP</td>
+<td>How does a model go from answering to acting?</td>
+</tr>
+<tr>
+<td><a href="frameworks.html">6 · Frameworks</a></td>
+<td>LangChain, LangGraph, CrewAI, AutoGen, n8n</td>
+<td>Which tool packages all of this, and when is none needed?</td>
+</tr>
+</tbody>
+</table></div>
+<p>Every topic follows the same order: why it exists, the core idea, mechanics, a worked example, failure modes and trade-offs, and when not to use it.</p>
+<p>Examples are in Python. The NumPy and scikit-learn examples in Parts 1 and 2 were run and their printed results are the real outputs. Examples that call a model or a framework are illustrative and were not executed.</p>
+<p>Two topic names were interpreted: "multi variable RAG" as multi-vector and multimodal RAG, and "decisive RAG" as the adaptive / corrective / agentic family. Neither is a standard term.</p>
+<h2 id="the-one-idea-underneath">The one idea underneath</h2>
+<p>Every model here is the same three parts, a model, a loss and an optimiser; the 26 topics differ only in which part they change and what they build around it.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What changes</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linear regression</td>
+<td>Model: a weighted sum. Loss: squared error</td>
+<td>Predicts a number</td>
+</tr>
+<tr>
+<td>Logistic regression</td>
+<td>Adds a sigmoid; loss becomes cross-entropy</td>
+<td>Predicts a probability</td>
+</tr>
+<tr>
+<td>SVM</td>
+<td>Loss becomes hinge; maximise the margin</td>
+<td>A more robust boundary; kernels bend it</td>
+</tr>
+<tr>
+<td>Neural network</td>
+<td>Stack units with non-linearities; train by backpropagation</td>
+<td>Learns its own features</td>
+</tr>
+<tr>
+<td>Deep network</td>
+<td>More layers, plus ReLU, normalisation, residual connections</td>
+<td>Features built from features</td>
+</tr>
+<tr>
+<td>CNN</td>
+<td>Share weights across positions</td>
+<td>Efficient on images</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td>Replace fixed wiring with attention</td>
+<td>Every token can use every other token</td>
+</tr>
+<tr>
+<td>LLM</td>
+<td>A Transformer trained to predict the next token, at scale</td>
+<td>General text generation</td>
+</tr>
+<tr>
+<td>Tuning</td>
+<td>Adjust some or all weights, or only the prompt</td>
+<td>A model fitted to your task</td>
+</tr>
+<tr>
+<td>RAG</td>
+<td>Leave weights alone; put facts in the prompt</td>
+<td>Current, private, citable answers</td>
+</tr>
+<tr>
+<td>Agent</td>
+<td>Put the model in a loop with tools</td>
+<td>Actions, not just text</td>
+</tr>
+<tr>
+<td>MCP and frameworks</td>
+<td>Standardise the loop's plumbing</td>
+<td>Reuse across applications</td>
+</tr>
+</tbody>
+</table></div>
+<p>The classifiers from neural networks onward reuse logistic regression's loss: an LLM is trained with the same cross-entropy, over 100,000 token classes instead of two. From RAG onward nothing is trained at all; the work moves from the weights to the context window.</p>
+<h2 id="sources">Sources</h2>
+<p>Pages opened for the time-sensitive sections. Parts 1 to 4 are textbook material and cite none.</p>
+<ul>
+<li><a href="https://github.com/papadopouloskyriakos/agentic-chatops">agentic-chatops repository</a>: README, for the repository section in Part 5</li>
+<li><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog.md">MCP specification 2026-07-28, key changes</a></li>
+<li><a href="https://docs.langchain.com/oss/python/releases/langchain-v1">LangChain v1 release notes</a> and <a href="https://www.langchain.com/blog/langchain-langgraph-1dot0">LangChain and LangGraph 1.0 announcement</a></li>
+<li><a href="https://devblogs.microsoft.com/agent-framework/?p=5212">Microsoft Agent Framework Version 1.0</a>, for AutoGen's status</li>
+<li><a href="https://docs.crewai.com/en/changelog">CrewAI changelog</a></li>
+<li><a href="https://docs.n8n.io/build/integrate-ai/mcp-servers">n8n: MCP servers</a></li>
+</ul>
+<p>Search-result summaries, not opened pages, were the basis for three dates: the October 2025 release of LangChain and LangGraph 1.0, AutoGen 0.4 in January 2025, and AutoGen's maintenance status. The 21-pattern list from Gulli's book is from recall.</p>
+<div class="pager"><span></span><span><a href="classical-ml.html">1 · Classical ML →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

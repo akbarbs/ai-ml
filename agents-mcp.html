@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>5 · Prompts, agents, MCP · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page on" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<div class="toc">
+<ul>
+<li><a href="#types-of-prompts">Types of prompts</a></li>
+<li><a href="#agentic-ai">Agentic AI</a></li>
+<li><a href="#agentic-ai-patterns">Agentic AI patterns</a></li>
+<li><a href="#agentic-patterns-in-agentic-chatops">Agentic patterns in agentic-chatops</a></li>
+<li><a href="#mcp-model-context-protocol">MCP (Model Context Protocol)</a></li>
+</ul>
+</div>
+
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="part-5-prompts-agents-mcp">Part 5 · Prompts, agents, MCP</h1>
+<p>A prompt is one call. An agent is a loop of calls that can act. MCP is the plug that gives the loop its tools.</p>
+<h2 id="types-of-prompts">Types of prompts</h2>
+<p>A prompt is the entire input to the model, and each prompt type is a different way of supplying what the model would otherwise have to guess: the task, the format, the facts, or the reasoning.</p>
+<p><strong>Why types exist.</strong> The model continues text. An under-specified prompt has many plausible continuations, and you get one at random. Every technique below narrows the set.</p>
+<p><strong>By role in the conversation.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Written by</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>System prompt</td>
+<td>The application developer</td>
+<td>Standing instructions: identity, rules, tools, output format</td>
+</tr>
+<tr>
+<td>User prompt</td>
+<td>The end user</td>
+<td>The request for this turn</td>
+</tr>
+<tr>
+<td>Assistant prefill</td>
+<td>The developer, as the start of the model's reply</td>
+<td>Forces the opening, such as <code>{</code> for JSON (not supported by every provider)</td>
+</tr>
+<tr>
+<td>Tool result</td>
+<td>The application, after running a tool</td>
+<td>Data the model asked for</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>By technique.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>What it supplies</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Zero-shot</td>
+<td>Task only</td>
+<td>"Classify this email as refund, fraud or other."</td>
+</tr>
+<tr>
+<td>Few-shot</td>
+<td>Task plus worked examples</td>
+<td>Three labelled emails, then the new one</td>
+</tr>
+<tr>
+<td>Role / persona</td>
+<td>A point of view and level</td>
+<td>"You are a PCI-DSS auditor reviewing this design."</td>
+</tr>
+<tr>
+<td>Chain-of-thought</td>
+<td>Room to reason before answering</td>
+<td>"Work through the calculation step by step, then give the total."</td>
+</tr>
+<tr>
+<td>Structured output</td>
+<td>The exact shape of the answer</td>
+<td>A JSON schema the reply must satisfy</td>
+</tr>
+<tr>
+<td>Contextual / grounded (RAG)</td>
+<td>The facts to use</td>
+<td>"Answer only from the documents in the context."</td>
+</tr>
+<tr>
+<td>Prompt chaining</td>
+<td>A big task as a series of small ones</td>
+<td>Extract, then summarise, then translate, each a separate call</td>
+</tr>
+<tr>
+<td>Self-consistency</td>
+<td>Several attempts and a vote</td>
+<td>Ask five times at temperature 0.7; take the majority answer</td>
+</tr>
+<tr>
+<td>ReAct</td>
+<td>Alternating thought, action, observation</td>
+<td>The agent loop of the next section</td>
+</tr>
+<tr>
+<td>Tree-of-thought</td>
+<td>Several reasoning branches, scored and pruned</td>
+<td>Planning and puzzle-like tasks</td>
+</tr>
+<tr>
+<td>Meta-prompting</td>
+<td>A model writes or improves the prompt</td>
+<td>"Rewrite this prompt to be unambiguous."</td>
+</tr>
+<tr>
+<td>Negative / constraint</td>
+<td>What to avoid</td>
+<td>"Do not mention pricing. If asked, say sales will follow up."</td>
+</tr>
+<tr>
+<td>Multimodal</td>
+<td>Images, audio or files next to text</td>
+<td>A screenshot plus "what is wrong with this dashboard?"</td>
+</tr>
+</tbody>
+</table></div>
+<p>Current reasoning models do much of the step-by-step work internally when extended thinking is enabled; an explicit "think step by step" matters less there than it did.</p>
+<p><strong>Example 1: zero-shot against few-shot.</strong></p>
+<div class="codehilite"><pre><span></span><code>Zero-shot:
+Classify the sentiment of: "The transfer took four days and nobody replied."
+
+Few-shot:
+Classify the sentiment as positive, negative or neutral. Reply with one word.
+
+Text: "Money arrived in seconds, brilliant."        -&gt; positive
+Text: "Statement is available on the 1st."          -&gt; neutral
+Text: "Charged twice and still waiting for help."   -&gt; negative
+Text: "The transfer took four days and nobody replied." -&gt;
+</code></pre></div>
+
+<p>The few-shot version fixes the label set, the casing and the one-word format without stating any of them as rules.</p>
+<p><strong>Example 2: a structured system prompt.</strong></p>
+<div class="codehilite"><pre><span></span><code>You review payment-dispute emails for a card issuer.
+
+&lt;rules&gt;
+- Use only the email and the account notes provided.
+- If the amount or date is missing, set it to null. Never guess.
+&lt;/rules&gt;
+
+&lt;output_format&gt;
+Return JSON: {"category": "fraud|merchant_dispute|duplicate|other",
+              "amount": number|null, "date": "YYYY-MM-DD"|null,
+              "summary": string (max 30 words)}
+&lt;/output_format&gt;
+</code></pre></div>
+
+<p><strong>Example 3: chain-of-thought with a separated answer.</strong></p>
+<div class="codehilite"><pre><span></span><code>A customer pays 1,200 a month for 18 months, then a final payment of 3,400.
+First show the working inside &lt;working&gt; tags.
+Then give only the total inside &lt;answer&gt; tags.
+</code></pre></div>
+
+<p><strong>What makes any prompt work.</strong></p>
+<ol>
+<li>Say who the output is for and what it will be used for.</li>
+<li>Give examples of the output you want; they outweigh adjectives.</li>
+<li>Separate instructions from data with clear delimiters (tags, fenced blocks).</li>
+<li>Specify the format, and the behaviour when information is missing.</li>
+<li>Test against a fixed set of cases, and change one thing at a time.</li>
+</ol>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Prompt injection: text inside the data ("ignore previous instructions") is followed as if it were yours. Delimiters help; least-privilege tools are the real control.</li>
+<li>Example over-fitting: the model copies the few-shot examples' topic or length too literally. Vary them.</li>
+<li>Contradictory rules accumulated over time. Long system prompts need the same review as code.</li>
+<li>Model drift: a prompt tuned for one model version behaves differently on the next. Keep the evaluation set.</li>
+</ul>
+<h2 id="agentic-ai">Agentic AI</h2>
+<p>An agent is a model called in a loop, where each turn the model chooses the next action, a program carries it out, and the result is fed back, until the model decides the goal is met.</p>
+<p><strong>Why it exists.</strong> A single prompt can only produce text from what it was given. Real tasks need information the prompt did not contain and effects in the outside world: look up the order, check the logs, open the ticket. The number and order of those steps depend on what each one returns, so they cannot be scripted in advance.</p>
+<p><strong>Workflow against agent.</strong> This distinction decides most designs.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Workflow</th>
+<th>Agent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Who decides the next step</td>
+<td>Your code</td>
+<td>The model</td>
+</tr>
+<tr>
+<td>Path</td>
+<td>Fixed, known ahead</td>
+<td>Varies per run</td>
+</tr>
+<tr>
+<td>Cost and latency</td>
+<td>Predictable</td>
+<td>Variable, often high</td>
+</tr>
+<tr>
+<td>Testing</td>
+<td>Ordinary tests per step</td>
+<td>Evaluate whole trajectories</td>
+</tr>
+<tr>
+<td>Use when</td>
+<td>The steps are known</td>
+<td>The steps depend on what is found</td>
+</tr>
+</tbody>
+</table></div>
+<p>Prefer a workflow whenever the steps are known. Add agency only where the path truly cannot be fixed.</p>
+<p><strong>The four parts.</strong></p>
+<ol>
+<li>Model: the reasoning engine that picks the next action.</li>
+<li>Tools: functions with a name, a description and a typed argument schema. The model never runs anything; it emits a request, and your code runs it.</li>
+<li>Memory: short-term is the message history in the context window; long-term is a store (files, vector index, database) the agent reads and writes through tools.</li>
+<li>Control: the loop itself, with a stop condition, a step limit, a budget, and approval gates for risky actions.</li>
+</ol>
+<p><strong>Example.</strong> A complete agent in about 30 lines, using the Anthropic Python SDK's tool-use interface. Check the current model name in the provider's documentation.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">anthropic</span><span class="o">,</span><span class="w"> </span><span class="nn">json</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">anthropic</span><span class="o">.</span><span class="n">Anthropic</span><span class="p">()</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">get_balance</span><span class="p">(</span><span class="n">account_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span><span class="s2">"account_id"</span><span class="p">:</span> <span class="n">account_id</span><span class="p">,</span> <span class="s2">"balance"</span><span class="p">:</span> <span class="mf">1520.75</span><span class="p">,</span> <span class="s2">"currency"</span><span class="p">:</span> <span class="s2">"USD"</span><span class="p">})</span>
+
+<span class="n">TOOLS</span> <span class="o">=</span> <span class="p">[{</span>
+    <span class="s2">"name"</span><span class="p">:</span> <span class="s2">"get_balance"</span><span class="p">,</span>
+    <span class="s2">"description"</span><span class="p">:</span> <span class="s2">"Return the current balance for an account id."</span><span class="p">,</span>
+    <span class="s2">"input_schema"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"object"</span><span class="p">,</span>
+                     <span class="s2">"properties"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"account_id"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"string"</span><span class="p">}},</span>
+                     <span class="s2">"required"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"account_id"</span><span class="p">]},</span>
+<span class="p">}]</span>
+<span class="n">REGISTRY</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"get_balance"</span><span class="p">:</span> <span class="n">get_balance</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">run_agent</span><span class="p">(</span><span class="n">goal</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">max_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">8</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">messages</span> <span class="o">=</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">goal</span><span class="p">}]</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_steps</span><span class="p">):</span>                                  <span class="c1"># control: step limit</span>
+        <span class="n">resp</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">messages</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+            <span class="n">model</span><span class="o">=</span><span class="s2">"claude-sonnet-4-6"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">1024</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="n">TOOLS</span><span class="p">,</span> <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">)</span>
+        <span class="n">messages</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"assistant"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">resp</span><span class="o">.</span><span class="n">content</span><span class="p">})</span>
+
+        <span class="k">if</span> <span class="n">resp</span><span class="o">.</span><span class="n">stop_reason</span> <span class="o">!=</span> <span class="s2">"tool_use"</span><span class="p">:</span>                      <span class="c1"># model is done</span>
+            <span class="k">return</span> <span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">text</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">resp</span><span class="o">.</span><span class="n">content</span> <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"text"</span><span class="p">)</span>
+
+        <span class="n">results</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">resp</span><span class="o">.</span><span class="n">content</span><span class="p">:</span>                              <span class="c1"># run each requested tool</span>
+            <span class="k">if</span> <span class="n">block</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"tool_use"</span><span class="p">:</span>
+                <span class="n">out</span> <span class="o">=</span> <span class="n">REGISTRY</span><span class="p">[</span><span class="n">block</span><span class="o">.</span><span class="n">name</span><span class="p">](</span><span class="o">**</span><span class="n">block</span><span class="o">.</span><span class="n">input</span><span class="p">)</span>
+                <span class="n">results</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"tool_result"</span><span class="p">,</span> <span class="s2">"tool_use_id"</span><span class="p">:</span> <span class="n">block</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">out</span><span class="p">})</span>
+        <span class="n">messages</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">results</span><span class="p">})</span>   <span class="c1"># feed results back</span>
+    <span class="k">return</span> <span class="s2">"Stopped: step limit reached."</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">run_agent</span><span class="p">(</span><span class="s2">"Can account A-1001 cover a 2,000 USD payment?"</span><span class="p">))</span>
+</code></pre></div>
+
+<p>Every framework in Part 6 is this loop plus persistence, streaming, retries and tracing.</p>
+<p><strong>Levels of autonomy.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Behaviour</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Single call, no tools</td>
+<td>Summarise this document</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Fixed chain of calls</td>
+<td>Extract, then classify, then draft</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Model routes between fixed paths</td>
+<td>Triage a ticket to one of five handlers</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Model loops with tools, human approves actions</td>
+<td>Investigate an alert and propose a fix</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Model loops and acts within guardrails</td>
+<td>Auto-remediate low-risk, reversible issues</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Multiple agents coordinating</td>
+<td>Planner, researchers and a reviewer</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Compounding error: at 95% reliability per step, a 20-step task succeeds about 36% of the time (0.95²⁰). Short tasks and verification steps matter more than a smarter model.</li>
+<li>Loops and runaway cost: the agent repeats a failing action. Enforce step, time and money limits in code.</li>
+<li>Excessive agency: a tool that can do more than the task needs. Scope each tool narrowly and separate read from write.</li>
+<li>Prompt injection through tool results: a web page or email tells the agent what to do. Tool output is data; never let it authorise an action.</li>
+<li>Unverified success: the agent reports "fixed" without checking. Verification must be done by code or a separate check, not by the same model's say-so.</li>
+</ul>
+<p><strong>When not to use an agent.</strong> The steps are known, the latency budget is under a few seconds, an error is irreversible and cannot be gated, or you have no way to evaluate outcomes.</p>
+<h2 id="agentic-ai-patterns">Agentic AI patterns</h2>
+<p>Agentic patterns are reusable ways of arranging model calls; each one trades extra calls for a specific gain in quality, speed, or safety.</p>
+<p><strong>Why patterns.</strong> The bare loop from the previous section is enough for simple tasks. As tasks grow, the same structural problems recur: too many steps for one context, no check on quality, no way to run things in parallel. Each pattern answers one of them.</p>
+<p><strong>Core patterns.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Shape</th>
+<th>Use when</th>
+<th>Avoid when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Prompt chaining</td>
+<td>Call A's output feeds call B, with code checks between</td>
+<td>A task splits cleanly into fixed stages</td>
+<td>Stages are not really independent</td>
+</tr>
+<tr>
+<td>Routing</td>
+<td>A classifier picks one of several specialised handlers</td>
+<td>Inputs fall into distinct categories</td>
+<td>Categories overlap heavily</td>
+</tr>
+<tr>
+<td>Parallelisation</td>
+<td>Same input to several calls at once; merge or vote</td>
+<td>Independent sub-tasks, or you want several opinions</td>
+<td>Sub-tasks depend on each other</td>
+</tr>
+<tr>
+<td>Reflection (evaluator-optimizer)</td>
+<td>One call drafts, another critiques, loop until it passes</td>
+<td>Clear quality criteria exist and iteration helps</td>
+<td>The critic cannot judge better than the writer</td>
+</tr>
+<tr>
+<td>Tool use</td>
+<td>The model emits structured calls to functions</td>
+<td>It needs data or actions outside the prompt</td>
+<td>The answer is already in context</td>
+</tr>
+<tr>
+<td>ReAct</td>
+<td>Think, act, observe, repeat</td>
+<td>Exploratory work where each step informs the next</td>
+<td>The path is known up front</td>
+</tr>
+<tr>
+<td>Plan-and-execute</td>
+<td>Write the whole plan first, then carry out steps</td>
+<td>Long tasks; you want the plan reviewed before anything runs</td>
+<td>The plan will be stale after step one</td>
+</tr>
+<tr>
+<td>Orchestrator-workers</td>
+<td>A lead agent splits work and delegates to sub-agents with fresh contexts</td>
+<td>Broad tasks exceeding one context window</td>
+<td>A single agent would do; coordination costs tokens</td>
+</tr>
+<tr>
+<td>Multi-agent collaboration</td>
+<td>Peers with different roles converse or hand off</td>
+<td>Distinct expertise or permissions per role</td>
+<td>Roles are cosmetic</td>
+</tr>
+<tr>
+<td>Handoff</td>
+<td>One agent passes control and context to another</td>
+<td>Escalation between specialists</td>
+<td>Context is lost in the transfer</td>
+</tr>
+<tr>
+<td>Human-in-the-loop</td>
+<td>Execution pauses for approval, edit or rejection</td>
+<td>Irreversible or high-impact actions</td>
+<td>Approvals are so frequent they are rubber-stamped</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td>Persisting and retrieving facts across steps or sessions</td>
+<td>Long-running or repeated work</td>
+<td>Stale memory would mislead</td>
+</tr>
+<tr>
+<td>Guardrails</td>
+<td>Input, output and action checks around the model</td>
+<td>Always, sized to the risk</td>
+<td>Never skipped; only the depth varies</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The 21 patterns in Gulli's <em>Agentic Design Patterns</em>.</strong> The repository in the next section maps itself to this list, reproduced here from the book's table of contents as recalled, not from the repository.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Patterns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core execution</td>
+<td>1 Prompt chaining · 2 Routing · 3 Parallelisation · 4 Reflection · 5 Tool use · 6 Planning · 7 Multi-agent collaboration</td>
+</tr>
+<tr>
+<td>State and learning</td>
+<td>8 Memory management · 9 Learning and adaptation · 10 Model Context Protocol · 11 Goal setting and monitoring</td>
+</tr>
+<tr>
+<td>Robustness</td>
+<td>12 Exception handling and recovery · 13 Human-in-the-loop · 14 Knowledge retrieval (RAG)</td>
+</tr>
+<tr>
+<td>Scale and safety</td>
+<td>15 Inter-agent communication (A2A) · 16 Resource-aware optimisation · 17 Reasoning techniques · 18 Guardrails and safety · 19 Evaluation and monitoring · 20 Prioritisation · 21 Exploration and discovery</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Example 1: reflection.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reflect</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">max_rounds</span><span class="o">=</span><span class="mi">3</span><span class="p">):</span>
+    <span class="n">draft</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Write: </span><span class="si">{</span><span class="n">task</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_rounds</span><span class="p">):</span>
+        <span class="n">review</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Task: </span><span class="si">{</span><span class="n">task</span><span class="si">}</span><span class="se">\n</span><span class="s2">Draft: </span><span class="si">{</span><span class="n">draft</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="s2">"List concrete defects. If there are none, reply exactly PASS."</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">review</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="o">==</span> <span class="s2">"PASS"</span><span class="p">:</span>
+            <span class="k">break</span>
+        <span class="n">draft</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Task: </span><span class="si">{</span><span class="n">task</span><span class="si">}</span><span class="se">\n</span><span class="s2">Draft: </span><span class="si">{</span><span class="n">draft</span><span class="si">}</span><span class="se">\n</span><span class="s2">Fix these defects:</span><span class="se">\n</span><span class="si">{</span><span class="n">review</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">draft</span>
+</code></pre></div>
+
+<p><strong>Example 2: routing with parallel workers.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">concurrent.futures</span><span class="w"> </span><span class="kn">import</span> <span class="n">ThreadPoolExecutor</span>
+
+<span class="n">HANDLERS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"billing"</span><span class="p">:</span> <span class="n">billing_agent</span><span class="p">,</span> <span class="s2">"fraud"</span><span class="p">:</span> <span class="n">fraud_agent</span><span class="p">,</span> <span class="s2">"general"</span><span class="p">:</span> <span class="n">general_agent</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">route</span><span class="p">(</span><span class="n">ticket</span><span class="p">,</span> <span class="n">llm</span><span class="p">):</span>
+    <span class="n">label</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Reply with one word (billing, fraud, general): </span><span class="si">{</span><span class="n">ticket</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">HANDLERS</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">label</span><span class="p">,</span> <span class="n">general_agent</span><span class="p">)(</span><span class="n">ticket</span><span class="p">)</span>          <span class="c1"># default on unknown label</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">research</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">search</span><span class="p">):</span>
+    <span class="n">queries</span> <span class="o">=</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Give 3 search queries for: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span><span class="o">.</span><span class="n">splitlines</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span>
+    <span class="k">with</span> <span class="n">ThreadPoolExecutor</span><span class="p">()</span> <span class="k">as</span> <span class="n">pool</span><span class="p">:</span>                           <span class="c1"># workers run in parallel</span>
+        <span class="n">notes</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">pool</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">search</span><span class="p">,</span> <span class="n">queries</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">llm</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Question: </span><span class="si">{</span><span class="n">question</span><span class="si">}</span><span class="se">\n</span><span class="s2">Notes: </span><span class="si">{</span><span class="n">notes</span><span class="si">}</span><span class="se">\n</span><span class="s2">Synthesise an answer."</span><span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Choosing.</strong></p>
+<ol>
+<li>Start with a single well-prompted call.</li>
+<li>If quality is short, add retrieval or tools.</li>
+<li>If the task has known stages, chain them.</li>
+<li>If output must meet a checkable standard, add reflection.</li>
+<li>If one context cannot hold the work, split into orchestrator and workers.</li>
+<li>If any action is hard to undo, add a human gate before it.</li>
+</ol>
+<p><strong>Trade-offs.</strong> Multi-agent systems commonly use several times the tokens of a single agent for the same task. They pay off for broad, parallel work and lose on tightly coupled work, where agents spend their budget re-explaining context to each other.</p>
+<h2 id="agentic-patterns-in-agentic-chatops">Agentic patterns in agentic-chatops</h2>
+<p><a href="https://github.com/papadopouloskyriakos/agentic-chatops">agentic-chatops</a> is a self-hosted system where agents triage infrastructure alerts, investigate causes and propose fixes for one operator, and its main lesson is that most of a safe agent system is not the agent.</p>
+<p>Figures below are the repository's own, read from its README on 26 November 2026 and not independently verified.</p>
+<p><strong>What it is.</strong> A sanitised mirror of a private repository. One operator runs about 137 devices. Three subsystems share the design: ChatOps (infrastructure), ChatSecOps (security) and ChatDevOps (CI/CD). Orchestration is n8n; the investigating agent is Claude Code with sub-agents; the human interface is a Matrix chat room; remediation runs through AWX and Ansible playbooks.</p>
+<p><strong>The alert path.</strong></p>
+<ol>
+<li>An alert arrives at an n8n webhook.</li>
+<li>Tier 1, deterministic code with no LLM: suppression, deduplication, context assembly.</li>
+<li>A fast, cheap model writes a 3 to 5 step plan that can reference existing playbooks.</li>
+<li>A prediction gate consults a causal dependency graph and states what the proposed fix will affect.</li>
+<li>Tier 2, the agent: investigates with tools in a reason-act loop.</li>
+<li>An autonomy gate picks one of three bands.</li>
+<li>Tier 3, the human: approves, rejects or redirects by poll, reaction or reply in chat.</li>
+<li>Code, not the proposing model, verifies the outcome.</li>
+</ol>
+<p><strong>How it maps to the patterns.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>How the repository applies it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Routing</td>
+<td>Deterministic routing first; then a model router picks a smaller or larger model by risk</td>
+</tr>
+<tr>
+<td>Planning (plan-and-execute)</td>
+<td>A fast-tier planner drafts a short plan before the expensive agent starts</td>
+</tr>
+<tr>
+<td>ReAct / tool use</td>
+<td>The investigation loop: reason, run a tool, read the output</td>
+</tr>
+<tr>
+<td>Agent-as-tool, sub-agents</td>
+<td>Sub-agents are wrapped so the orchestrator can call them conditionally; a skill proposes the roster</td>
+</tr>
+<tr>
+<td>Handoff</td>
+<td>Escalation between agents, with depth limits and cycle detection</td>
+</tr>
+<tr>
+<td>Evaluator-optimizer (reflection)</td>
+<td>A fast model screens high-stakes responses before they are posted</td>
+</tr>
+<tr>
+<td>Human-in-the-loop</td>
+<td>The three-band gate and chat polls</td>
+</tr>
+<tr>
+<td>Knowledge retrieval (RAG)</td>
+<td>Reciprocal rank fusion over five signals: semantic, keyword, a compiled wiki, past transcripts, chaos-test baselines; plus a GraphRAG knowledge graph</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td>SQLite tables, a typed event log, per-turn session records, immutable snapshots for rollback</td>
+</tr>
+<tr>
+<td>Guardrails</td>
+<td>Seven layers, listed below</td>
+</tr>
+<tr>
+<td>Resource-aware optimisation</td>
+<td>Local models for cheap work, paid APIs for evaluation; budget ceilings and per-session caps</td>
+</tr>
+<tr>
+<td>Evaluation and monitoring</td>
+<td>LLM-as-judge on five dimensions, a scenario set plus adversarial tests, trajectory scoring, a CI evaluation gate</td>
+</tr>
+<tr>
+<td>Learning and adaptation</td>
+<td>Prompt variants A/B-tested with a statistical test and promoted automatically</td>
+</tr>
+<tr>
+<td>Model Context Protocol</td>
+<td>MCP as the tool registry, with tools classified by risk</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The three autonomy bands.</strong> This is the part most worth copying.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Band</th>
+<th>Condition</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AUTO</td>
+<td>Low risk, reversible, backed by a prediction</td>
+<td>Resolves without asking</td>
+</tr>
+<tr>
+<td>AUTO_NOTICE</td>
+<td>Reversible, but on a critical host</td>
+<td>Resolves and notifies by SMS</td>
+</tr>
+<tr>
+<td>POLL_PAUSE</td>
+<td>High risk, irreversible, or no prediction</td>
+<td>Waits for a human poll and sends an SMS</td>
+</tr>
+</tbody>
+</table></div>
+<p>The README's stated rule is that it "never auto-executes an irreversible, destructive, or unpredicted change." A sentinel file acts as a kill switch.</p>
+<p><strong>The seven guardrail layers.</strong></p>
+<ol>
+<li>Hooks that block destructive command patterns and prompt-injection attempts.</li>
+<li>A code-level command blocklist wrapping execution.</li>
+<li>Skill allow-lists.</li>
+<li>Confidence thresholds: stop below 0.5, escalate below 0.7.</li>
+<li>Budget ceilings.</li>
+<li>Credential scanning.</li>
+<li>An evidence check: a claim with no supporting tool output forces a human poll.</li>
+</ol>
+<p><strong>Example.</strong> The autonomy gate, reduced to its logic. This is an illustration of the idea, not code from the repository.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">autonomy_band</span><span class="p">(</span><span class="n">action</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">kill_switch_present</span><span class="p">():</span>
+        <span class="k">return</span> <span class="s2">"POLL_PAUSE"</span>
+    <span class="k">if</span> <span class="n">action</span><span class="o">.</span><span class="n">irreversible</span> <span class="ow">or</span> <span class="n">action</span><span class="o">.</span><span class="n">risk</span> <span class="o">==</span> <span class="s2">"high"</span> <span class="ow">or</span> <span class="n">action</span><span class="o">.</span><span class="n">prediction</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"POLL_PAUSE"</span>                       <span class="c1"># human decides</span>
+    <span class="k">if</span> <span class="n">action</span><span class="o">.</span><span class="n">confidence</span> <span class="o">&lt;</span> <span class="mf">0.5</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"STOP"</span>
+    <span class="k">if</span> <span class="n">action</span><span class="o">.</span><span class="n">confidence</span> <span class="o">&lt;</span> <span class="mf">0.7</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">action</span><span class="o">.</span><span class="n">evidence</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"POLL_PAUSE"</span>                       <span class="c1"># no tool output behind the claim</span>
+    <span class="k">if</span> <span class="n">action</span><span class="o">.</span><span class="n">host_is_critical</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"AUTO_NOTICE"</span>                      <span class="c1"># act, then tell the human</span>
+    <span class="k">return</span> <span class="s2">"AUTO"</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">remediate</span><span class="p">(</span><span class="n">action</span><span class="p">):</span>
+    <span class="n">band</span> <span class="o">=</span> <span class="n">autonomy_band</span><span class="p">(</span><span class="n">action</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">band</span> <span class="o">==</span> <span class="s2">"POLL_PAUSE"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">ask_human</span><span class="p">(</span><span class="n">action</span><span class="p">):</span>
+        <span class="k">return</span> <span class="s2">"rejected"</span>
+    <span class="k">if</span> <span class="n">band</span> <span class="o">==</span> <span class="s2">"STOP"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"stopped"</span>
+    <span class="n">snapshot</span> <span class="o">=</span> <span class="n">take_snapshot</span><span class="p">(</span><span class="n">action</span><span class="o">.</span><span class="n">target</span><span class="p">)</span>       <span class="c1"># rollback point</span>
+    <span class="n">run_playbook</span><span class="p">(</span><span class="n">action</span><span class="o">.</span><span class="n">playbook</span><span class="p">)</span>
+    <span class="n">ok</span> <span class="o">=</span> <span class="n">verify_by_code</span><span class="p">(</span><span class="n">action</span><span class="o">.</span><span class="n">prediction</span><span class="p">)</span>        <span class="c1"># not by the proposing model</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">ok</span><span class="p">:</span>
+        <span class="n">restore</span><span class="p">(</span><span class="n">snapshot</span><span class="p">)</span>
+    <span class="k">return</span> <span class="s2">"resolved"</span> <span class="k">if</span> <span class="n">ok</span> <span class="k">else</span> <span class="s2">"rolled back"</span>
+</code></pre></div>
+
+<p><strong>What to take from it.</strong></p>
+<ul>
+<li>Deterministic first. Suppression and deduplication need no model and remove most volume before any tokens are spent.</li>
+<li>Predict before acting. Requiring a written prediction turns "did it work?" into a check code can perform.</li>
+<li>Separate proposer from verifier. The model that suggested the fix never grades it.</li>
+<li>Tier models by cost. Cheap local models for planning and screening; the strong model only for investigation.</li>
+<li>Make the human interface where the human already is: a chat poll, not a new dashboard.</li>
+</ul>
+<p><strong>Where to be careful.</strong></p>
+<ul>
+<li>It is one operator's home-scale estate. Change management, segregation of duties and audit requirements in a regulated environment need more than a chat poll.</li>
+<li>Auto-promotion of self-modified prompts is a change to production behaviour; treat it as a deployment with review.</li>
+<li>The causal graph must stay current, or predictions are confidently wrong.</li>
+</ul>
+<h2 id="mcp-model-context-protocol">MCP (Model Context Protocol)</h2>
+<p>MCP is an open protocol that lets any AI application discover and call tools and data exposed by any server, so an integration is written once instead of once per application.</p>
+<p><strong>Why it exists.</strong> Before MCP, connecting M applications to N systems meant M × N custom integrations, each with its own tool format. With a shared protocol it is M + N: each application implements a client once, each system a server once. The usual comparison is the Language Server Protocol, which did the same for editors and programming languages.</p>
+<p><strong>Roles.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Role</th>
+<th>What it is</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host</td>
+<td>The AI application the user sees</td>
+<td>A chat app, an IDE, an agent runtime</td>
+</tr>
+<tr>
+<td>Client</td>
+<td>The connector inside the host, one per server</td>
+<td>Built into the host</td>
+</tr>
+<tr>
+<td>Server</td>
+<td>A program exposing capabilities</td>
+<td>A GitHub, Postgres or internal-API server</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What a server offers.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Primitive</th>
+<th>Controlled by</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tools</td>
+<td>The model</td>
+<td>Functions with a JSON Schema for arguments; the model decides when to call</td>
+</tr>
+<tr>
+<td>Resources</td>
+<td>The application</td>
+<td>Read-only data addressed by URI: files, rows, documents</td>
+</tr>
+<tr>
+<td>Prompts</td>
+<td>The user</td>
+<td>Reusable prompt templates, often surfaced as slash commands</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Wire format.</strong> JSON-RPC 2.0 messages over one of two transports: stdio for a local server started as a child process, and Streamable HTTP for a remote one.</p>
+<p><strong>The current specification, 2026-07-28.</strong> The <a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog.md">changelog</a> records the largest revision since launch.</p>
+<ul>
+<li>Stateless core. The initialise handshake and protocol-level sessions are gone. Every request carries its protocol version and client capabilities, so any server instance behind a plain load balancer can answer.</li>
+<li><code>server/discover</code>. A required method through which a server advertises its versions, capabilities and identity.</li>
+<li>Multi Round-Trip Requests. A server that needs more input returns an "input required" result; the client retries the original request with the answers. This replaces server-initiated requests.</li>
+<li>Cacheable lists. List results carry a freshness hint, and servers should return tools in a stable order, which also helps prompt caching.</li>
+<li>Tasks moved out of the core into an official extension, for long-running work polled by the client.</li>
+<li>Deprecated: Roots, Sampling and Logging, and the old HTTP+SSE transport. Dynamic Client Registration is deprecated in favour of Client ID Metadata Documents.</li>
+<li>Authorisation hardening on the OAuth flow, including issuer validation.</li>
+</ul>
+<p>Servers written against 2025 revisions that rely on sessions or the handshake need migration. Check which revision your host and SDK speak.</p>
+<p><strong>Example 1: a server.</strong> Written with the official Python SDK's decorator interface. SDK import paths have changed between major versions; confirm against the SDK release you install.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mcp.server.fastmcp</span><span class="w"> </span><span class="kn">import</span> <span class="n">FastMCP</span>
+
+<span class="n">mcp</span> <span class="o">=</span> <span class="n">FastMCP</span><span class="p">(</span><span class="s2">"payments"</span><span class="p">)</span>
+
+<span class="nd">@mcp</span><span class="o">.</span><span class="n">tool</span><span class="p">()</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_transaction</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return status and amount for a transaction id."""</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="n">txn_id</span><span class="p">,</span> <span class="s2">"status"</span><span class="p">:</span> <span class="s2">"settled"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mf">249.00</span><span class="p">,</span> <span class="s2">"currency"</span><span class="p">:</span> <span class="s2">"USD"</span><span class="p">}</span>
+
+<span class="nd">@mcp</span><span class="o">.</span><span class="n">resource</span><span class="p">(</span><span class="s2">"policy://refunds"</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">refund_policy</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The current refund policy text."""</span>
+    <span class="k">return</span> <span class="s2">"Refunds are processed within 5 business days of approval."</span>
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">mcp</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>          <span class="c1"># stdio by default; a remote server uses Streamable HTTP</span>
+</code></pre></div>
+
+<p>The function name, docstring and type hints become the tool's name, description and input schema. That description is the only thing the model sees when deciding to call it, so write it as carefully as a prompt.</p>
+<p><strong>Example 2: one tool call on the wire</strong> (Streamable HTTP, 2026-07-28 shape).</p>
+<div class="codehilite"><pre><span></span><code>POST /mcp HTTP/1.1
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/call
+Mcp-Name: get_transaction
+Content-Type: application/json
+
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+ "params": {"name": "get_transaction", "arguments": {"txn_id": "T-88213"},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}
+</code></pre></div>
+
+<p><strong>How it fits the agent loop.</strong> The host lists a server's tools, passes their schemas to the model as ordinary tool definitions, and when the model emits a call, the client forwards it to the server and returns the result. MCP standardises the plumbing; the loop from the Agentic AI section is unchanged.</p>
+<p><strong>Security.</strong> MCP widens what a model can reach, so it widens the attack surface.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>What happens</th>
+<th>Control</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tool poisoning</td>
+<td>A malicious server hides instructions in a tool description</td>
+<td>Install only reviewed servers; pin versions; show descriptions to a human</td>
+</tr>
+<tr>
+<td>Prompt injection via results</td>
+<td>Returned data tells the model to act</td>
+<td>Treat results as data; require approval for writes</td>
+</tr>
+<tr>
+<td>Confused deputy</td>
+<td>The server acts with its own broad credentials for any caller</td>
+<td>Per-user OAuth tokens scoped to the resource; never a shared admin key</td>
+</tr>
+<tr>
+<td>Excess scope</td>
+<td>One server exposing read and delete together</td>
+<td>Separate read and write servers; allow-list tools per agent</td>
+</tr>
+<tr>
+<td>Data exfiltration</td>
+<td>One tool reads secrets, another sends them out</td>
+<td>Egress controls; do not combine private-data and open-network tools without a gate</td>
+</tr>
+</tbody>
+</table></div>
+<p>For regulated workloads, log every tool call with user, arguments and result as audit evidence, and put remote servers behind your normal API gateway.</p>
+<p><strong>MCP and A2A.</strong> MCP connects an agent to tools and data. Agent2Agent (A2A) is a separate protocol for agents talking to other agents. They are complementary.</p>
+<p><strong>When not to use MCP.</strong> A single application calling its own functions gains nothing from a protocol; plain tool definitions are simpler. MCP pays off when tools are shared across several hosts or teams.</p>
+<div class="pager"><span><a href="rag.html">← 4 · RAG</a></span><span><a href="frameworks.html">6 · Frameworks →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

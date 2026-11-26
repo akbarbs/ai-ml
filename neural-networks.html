@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2 · Neural networks · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page on" href="neural-networks.html">2 · Neural networks</a>
+<div class="toc">
+<ul>
+<li><a href="#neural-networks">Neural networks</a></li>
+<li><a href="#deep-neural-networks">Deep neural networks</a></li>
+<li><a href="#convolutional-networks">Convolutional networks</a></li>
+<li><a href="#transformer-architecture-types-and-applications">Transformer architecture, types and applications</a></li>
+</ul>
+</div>
+
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="part-2-neural-networks">Part 2 · Neural networks</h1>
+<p>Stack logistic regressions, add a way to train the stack, then specialise the wiring for images and for sequences.</p>
+<h2 id="neural-networks">Neural networks</h2>
+<p>A neural network is many logistic-regression units wired in layers, so that early layers build the features later layers need.</p>
+<p><strong>Why it exists.</strong> Linear models need a human to design features. XOR is the smallest proof: output 1 when exactly one of two inputs is 1. No single straight line separates those four points.</p>
+<p><strong>The neuron.</strong> A weighted sum followed by a non-linear function, called the activation. That is exactly logistic regression when the activation is sigmoid.</p>
+<div class="math">\[a = f(w^\top x + b) \qquad f \in \{\text{sigmoid},\ \tanh,\ \text{ReLU}(z) = \max(0, z)\}\]</div>
+
+<p><strong>Why the non-linearity matters.</strong> Stack two linear layers and you get another linear layer, because a matrix times a matrix is a matrix. The activation between them is what lets the network bend the boundary.</p>
+<p><strong>Layers.</strong> Input layer (the features), one or more hidden layers (learned features), output layer (sigmoid for yes/no, softmax for classes, nothing for a number). With one hidden layer and enough units, a network can approximate any continuous function. That is the universal approximation theorem; it says such weights exist, not that training will find them.</p>
+<p><strong>Training: backpropagation.</strong> The loss depends on the last layer, which depends on the one before, and so on. The chain rule from calculus turns that chain into gradients for every weight.</p>
+<ol>
+<li>Forward pass: compute every layer's output and the loss.</li>
+<li>Backward pass: starting from the loss, pass the error back layer by layer, multiplying by each layer's local derivative.</li>
+<li>Update: every weight takes a gradient-descent step.</li>
+</ol>
+<p><strong>Example.</strong> XOR with 4 hidden units, written out by hand so the backward pass is visible.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">X</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span><span class="mi">0</span><span class="p">],[</span><span class="mi">0</span><span class="p">,</span><span class="mi">1</span><span class="p">],[</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">],[</span><span class="mi">1</span><span class="p">,</span><span class="mi">1</span><span class="p">]],</span> <span class="nb">float</span><span class="p">)</span>
+<span class="n">Y</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">],[</span><span class="mi">1</span><span class="p">],[</span><span class="mi">1</span><span class="p">],[</span><span class="mi">0</span><span class="p">]],</span> <span class="nb">float</span><span class="p">)</span>
+
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+<span class="n">W1</span><span class="p">,</span> <span class="n">b1</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>   <span class="c1"># input -&gt; hidden</span>
+<span class="n">W2</span><span class="p">,</span> <span class="n">b2</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>   <span class="c1"># hidden -&gt; output</span>
+<span class="n">sig</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">z</span><span class="p">:</span> <span class="mi">1</span> <span class="o">/</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="n">z</span><span class="p">))</span>
+
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">5000</span><span class="p">):</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">tanh</span><span class="p">(</span><span class="n">X</span> <span class="o">@</span> <span class="n">W1</span> <span class="o">+</span> <span class="n">b1</span><span class="p">)</span>          <span class="c1"># forward: hidden layer</span>
+    <span class="n">p</span> <span class="o">=</span> <span class="n">sig</span><span class="p">(</span><span class="n">h</span> <span class="o">@</span> <span class="n">W2</span> <span class="o">+</span> <span class="n">b2</span><span class="p">)</span>              <span class="c1"># forward: output</span>
+    <span class="n">d2</span> <span class="o">=</span> <span class="n">p</span> <span class="o">-</span> <span class="n">Y</span>                        <span class="c1"># backward: error at output</span>
+    <span class="n">d1</span> <span class="o">=</span> <span class="p">(</span><span class="n">d2</span> <span class="o">@</span> <span class="n">W2</span><span class="o">.</span><span class="n">T</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">h</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span>     <span class="c1"># backward: chain rule through tanh</span>
+    <span class="n">W2</span> <span class="o">-=</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">h</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">d2</span><span class="p">;</span> <span class="n">b2</span> <span class="o">-=</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">d2</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">W1</span> <span class="o">-=</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">X</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">d1</span><span class="p">;</span> <span class="n">b1</span> <span class="o">-=</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">d1</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">ravel</span><span class="p">())</span>             <span class="c1"># [0. 1. 1. 0.]</span>
+</code></pre></div>
+
+<p>The hidden layer has learned two intermediate features (roughly OR and AND), and the output combines them. Nobody designed those features.</p>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Overfitting: the network memorises training data. Use more data, dropout, weight decay, early stopping.</li>
+<li>Bad initialisation: all-zero weights make every unit identical forever. Initialise randomly, scaled to layer size.</li>
+<li>Opaque: weights do not explain decisions. That matters under model-risk and fair-lending rules.</li>
+</ul>
+<p><strong>When not to use it.</strong> Small tabular datasets. Gradient-boosted trees usually match or beat a network there, train in seconds and are easier to explain.</p>
+<h2 id="deep-neural-networks">Deep neural networks</h2>
+<p>A deep network has many hidden layers, which lets it build features out of features, and it only became trainable once a handful of specific obstacles were removed.</p>
+<p><strong>Why depth.</strong> A face is made of eyes and a nose, which are made of curves, which are made of edges. A deep network mirrors that hierarchy: each layer composes the previous layer's features. A shallow network can represent the same function but may need exponentially more units.</p>
+<p><strong>Why depth was hard, and what fixed it.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Obstacle</th>
+<th>What goes wrong</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Vanishing gradients</td>
+<td>Backprop multiplies many small derivatives; sigmoid's is at most 0.25, so after 20 layers the signal is near zero</td>
+<td>ReLU activation, whose derivative is 1 for positive inputs</td>
+</tr>
+<tr>
+<td>Exploding gradients</td>
+<td>The same product grows without bound</td>
+<td>Careful initialisation (He, Xavier), gradient clipping</td>
+</tr>
+<tr>
+<td>Shifting layer inputs</td>
+<td>Each layer's input distribution changes as earlier layers learn</td>
+<td>Batch normalisation, layer normalisation</td>
+</tr>
+<tr>
+<td>Degradation with depth</td>
+<td>A 56-layer net trained worse than a 20-layer one</td>
+<td>Residual connections: output = x + F(x), so a layer only learns a correction</td>
+</tr>
+<tr>
+<td>Overfitting</td>
+<td>Millions of weights memorise the data</td>
+<td>Dropout, weight decay, data augmentation</td>
+</tr>
+<tr>
+<td>Slow training</td>
+<td>Plain SGD crawls through narrow valleys</td>
+<td>Adam / AdamW optimisers, learning-rate warm-up and decay, GPUs</td>
+</tr>
+</tbody>
+</table></div>
+<p>Residual connections and layer normalisation are the two that matter most for the rest of this document: every Transformer block uses both.</p>
+<p><strong>Example.</strong> A 4-layer network in PyTorch. <code>loss.backward()</code> is the backward pass from the previous section, done automatically.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span><span class="o">,</span><span class="w"> </span><span class="nn">torch.nn</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nn</span>
+
+<span class="n">model</span> <span class="o">=</span> <span class="n">nn</span><span class="o">.</span><span class="n">Sequential</span><span class="p">(</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">20</span><span class="p">,</span> <span class="mi">64</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span> <span class="n">nn</span><span class="o">.</span><span class="n">Dropout</span><span class="p">(</span><span class="mf">0.2</span><span class="p">),</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="mi">64</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span> <span class="n">nn</span><span class="o">.</span><span class="n">Dropout</span><span class="p">(</span><span class="mf">0.2</span><span class="p">),</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="mi">64</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span>                      <span class="c1"># 2 classes; softmax is inside the loss</span>
+<span class="p">)</span>
+<span class="n">opt</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">lr</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">weight_decay</span><span class="o">=</span><span class="mf">1e-2</span><span class="p">)</span>
+<span class="n">loss_fn</span> <span class="o">=</span> <span class="n">nn</span><span class="o">.</span><span class="n">CrossEntropyLoss</span><span class="p">()</span>
+
+<span class="n">X</span><span class="p">,</span> <span class="n">y</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><span class="mi">512</span><span class="p">,</span> <span class="mi">20</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="mi">512</span><span class="p">,))</span>
+<span class="k">for</span> <span class="n">epoch</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">512</span><span class="p">,</span> <span class="mi">64</span><span class="p">):</span>            <span class="c1"># mini-batches of 64</span>
+        <span class="n">loss</span> <span class="o">=</span> <span class="n">loss_fn</span><span class="p">(</span><span class="n">model</span><span class="p">(</span><span class="n">X</span><span class="p">[</span><span class="n">i</span><span class="p">:</span><span class="n">i</span><span class="o">+</span><span class="mi">64</span><span class="p">]),</span> <span class="n">y</span><span class="p">[</span><span class="n">i</span><span class="p">:</span><span class="n">i</span><span class="o">+</span><span class="mi">64</span><span class="p">])</span>
+        <span class="n">opt</span><span class="o">.</span><span class="n">zero_grad</span><span class="p">()</span>
+        <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>                    <span class="c1"># backpropagation</span>
+        <span class="n">opt</span><span class="o">.</span><span class="n">step</span><span class="p">()</span>                         <span class="c1"># weight update</span>
+</code></pre></div>
+
+<p><strong>Vocabulary you will meet later.</strong></p>
+<ul>
+<li>Epoch: one pass over the training data. Batch: the examples used for one update.</li>
+<li>Hyperparameters: settings you choose (layers, width, learning rate), as opposed to weights the model learns.</li>
+<li>Train / validation / test: fit on the first, tune on the second, report on the third, once.</li>
+</ul>
+<p><strong>Trade-offs.</strong> Depth buys accuracy on images, audio and language, where there is a lot of raw data. It costs compute, data, and explainability. For a table with 50 columns and 100,000 rows it is rarely the right tool.</p>
+<h2 id="convolutional-networks">Convolutional networks</h2>
+<p>A convolutional network slides one small set of weights across the whole image, so it learns a pattern once and finds it anywhere.</p>
+<p><strong>Why it exists.</strong> Feed a 224 × 224 colour image to a fully connected layer of 1,000 units and you need 224 × 224 × 3 × 1,000 ≈ 150 million weights in the first layer alone. It also has to relearn "cat ear" separately for every position in the picture.</p>
+<p><strong>Two ideas fix both problems.</strong></p>
+<ul>
+<li>Local connectivity: a unit looks at a small patch (say 3 × 3), because nearby pixels are related and distant ones mostly are not.</li>
+<li>Weight sharing: the same 3 × 3 weights (a filter, or kernel) are used at every position. A 3 × 3 filter on 3 colour channels has 27 weights, whatever the image size.</li>
+</ul>
+<p><strong>Building blocks.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Block</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Convolution</td>
+<td>Slides a filter over the input; output is a feature map showing where the pattern occurs</td>
+</tr>
+<tr>
+<td>Stride / padding</td>
+<td>Stride is the step size of the slide; padding adds a border so edges are covered</td>
+</tr>
+<tr>
+<td>ReLU</td>
+<td>Non-linearity after each convolution</td>
+</tr>
+<tr>
+<td>Pooling</td>
+<td>Shrinks the map (max of each 2 × 2 block), giving tolerance to small shifts</td>
+</tr>
+<tr>
+<td>Fully connected head</td>
+<td>Flattens the final maps and classifies</td>
+</tr>
+</tbody>
+</table></div>
+<p>Early filters learn edges and colours, middle ones textures and parts, late ones whole objects. The hierarchy from the previous section appears without being designed.</p>
+<p><strong>Example.</strong> A digit classifier for 28 × 28 greyscale images (MNIST). It has about 420,000 weights and reaches roughly 99% accuracy after a few epochs.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">torch.nn</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nn</span>
+
+<span class="n">cnn</span> <span class="o">=</span> <span class="n">nn</span><span class="o">.</span><span class="n">Sequential</span><span class="p">(</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Conv2d</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="n">kernel_size</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">padding</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span>   <span class="c1"># 28x28 -&gt; 28x28, 32 maps</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">MaxPool2d</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span>                                         <span class="c1"># -&gt; 14x14</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Conv2d</span><span class="p">(</span><span class="mi">32</span><span class="p">,</span> <span class="mi">64</span><span class="p">,</span> <span class="n">kernel_size</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">padding</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span>  <span class="c1"># 64 maps</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">MaxPool2d</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span>                                         <span class="c1"># -&gt; 7x7</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Flatten</span><span class="p">(),</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">64</span> <span class="o">*</span> <span class="mi">7</span> <span class="o">*</span> <span class="mi">7</span><span class="p">,</span> <span class="mi">128</span><span class="p">),</span> <span class="n">nn</span><span class="o">.</span><span class="n">ReLU</span><span class="p">(),</span>
+    <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="mi">128</span><span class="p">,</span> <span class="mi">10</span><span class="p">),</span>                                      <span class="c1"># 10 digits</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p><strong>Landmarks.</strong> LeNet (1998, digits), AlexNet (2012, the ImageNet result that started the deep-learning era), VGG (depth with 3 × 3 filters), ResNet (2015, residual connections, 152 layers), EfficientNet, and U-Net for segmentation.</p>
+<p><strong>Applications.</strong> Image classification, object detection, medical imaging, OCR and document capture for KYC, cheque and signature verification, defect inspection.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Built-in assumptions (locality, translation tolerance) make CNNs data-efficient on images.</li>
+<li>The same assumptions make them poor at long-range relationships; a filter only sees its patch.</li>
+<li>Vision Transformers drop those assumptions and win when data is very large. CNNs remain strong on small data and edge devices.</li>
+</ul>
+<p><strong>When not to use it.</strong> Data without grid structure, such as tables or graphs, and sequences where distant items matter. The second case is what the Transformer was built for.</p>
+<h2 id="transformer-architecture-types-and-applications">Transformer architecture, types and applications</h2>
+<p>A Transformer lets every token in a sequence look directly at every other token and decide how much each one matters; that operation is called attention.</p>
+<p><strong>Why it exists.</strong> Before 2017, sequences were handled by recurrent networks (RNN, LSTM) that read one token at a time and carried a summary forward. Two problems followed: information from 500 tokens back had faded, and step-by-step processing could not be parallelised on GPUs. The 2017 paper "Attention Is All You Need" removed recurrence entirely.</p>
+<p><strong>Attention from scratch.</strong> Each token is a vector. For each token the model builds three vectors by multiplying with learned matrices:</p>
+<ul>
+<li>Query: what am I looking for?</li>
+<li>Key: what do I contain?</li>
+<li>Value: what do I pass on if selected?</li>
+</ul>
+<p>A token's query is compared (dot product) with every token's key. Softmax turns the scores into weights that sum to 1. The output is the weighted average of the values.</p>
+<div class="math">\[\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V\]</div>
+
+<p>Dividing by √dₖ keeps the scores from growing with vector size, which would push softmax into regions with tiny gradients.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">attention</span><span class="p">(</span><span class="n">Q</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">V</span><span class="p">):</span>
+    <span class="n">scores</span> <span class="o">=</span> <span class="n">Q</span> <span class="o">@</span> <span class="n">K</span><span class="o">.</span><span class="n">T</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">K</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>            <span class="c1"># every query vs every key</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">scores</span> <span class="o">-</span> <span class="n">scores</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
+    <span class="n">w</span> <span class="o">/=</span> <span class="n">w</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>                      <span class="c1"># softmax: each row sums to 1</span>
+    <span class="k">return</span> <span class="n">w</span> <span class="o">@</span> <span class="n">V</span><span class="p">,</span> <span class="n">w</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>       <span class="c1"># 3 tokens, 4 dimensions</span>
+<span class="n">out</span><span class="p">,</span> <span class="n">w</span> <span class="o">=</span> <span class="n">attention</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span>                            <span class="c1"># self-attention: Q = K = V = x</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">out</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">w</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">))</span>                            <span class="c1"># (3, 4) [1. 1. 1.]</span>
+</code></pre></div>
+
+<p>In "The bank raised its rates", the vector for "its" ends up mostly a copy of information from "bank". That is how context gets into each token.</p>
+<p><strong>The rest of the block.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Why it is there</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Token embedding</td>
+<td>Turns each token id into a vector</td>
+</tr>
+<tr>
+<td>Positional encoding</td>
+<td>Attention ignores order; this adds position (sinusoidal originally, rotary RoPE in most current LLMs)</td>
+</tr>
+<tr>
+<td>Multi-head attention</td>
+<td>Several attentions in parallel, each free to track a different relation (syntax, coreference, position)</td>
+</tr>
+<tr>
+<td>Feed-forward layer</td>
+<td>A small 2-layer network applied to each token; most of the parameters live here</td>
+</tr>
+<tr>
+<td>Residual + layer norm</td>
+<td>Around both sub-layers, so 100-layer stacks stay trainable</td>
+</tr>
+<tr>
+<td>Causal mask</td>
+<td>In decoders, hides future tokens so the model cannot cheat when predicting the next one</td>
+</tr>
+</tbody>
+</table></div>
+<p>A model is this block repeated N times: 12 for BERT-base, around 100 for the largest LLMs.</p>
+<p><strong>The three types.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Sees</th>
+<th>Trained to</th>
+<th>Examples</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Encoder-only</td>
+<td>Whole input, both directions</td>
+<td>Fill in masked tokens</td>
+<td>BERT, RoBERTa, embedding models</td>
+<td>Classification, search embeddings, NER, reranking</td>
+</tr>
+<tr>
+<td>Decoder-only</td>
+<td>Only tokens to the left</td>
+<td>Predict the next token</td>
+<td>GPT family, Claude, Llama, Mistral</td>
+<td>Chat, code, any text generation</td>
+</tr>
+<tr>
+<td>Encoder-decoder</td>
+<td>Encoder reads input; decoder generates while attending to it (cross-attention)</td>
+<td>Map one sequence to another</td>
+<td>Original Transformer, T5, BART, Whisper</td>
+<td>Translation, summarisation, speech-to-text</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Beyond text.</strong></p>
+<ul>
+<li>Vision Transformer (ViT): cut an image into 16 × 16 patches and treat each as a token.</li>
+<li>Multimodal models: image, audio and text tokens in one sequence (CLIP for joint embeddings; current chat models for input).</li>
+<li>Diffusion Transformers: the denoising network in image and video generators.</li>
+<li>Science and time series: AlphaFold for protein structure, transaction-sequence models for fraud.</li>
+</ul>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>Cost grows with the square of sequence length, because every token attends to every token. A 100,000-token context is 10¹⁰ pairs per layer without optimisation.</li>
+<li>No built-in assumptions about locality or order, so it needs far more data than a CNN or LSTM.</li>
+<li>Output is a probability over tokens. It is fluent by construction and correct only by training; that gap is where hallucination lives.</li>
+</ul>
+<p><strong>When not to use it.</strong> Small data, hard real-time limits, or tabular features. Fraud scoring at 5 ms per transaction is still a tree model's job.</p>
+<div class="pager"><span><a href="classical-ml.html">← 1 · Classical ML</a></span><span><a href="llm-system-design.html">3 · LLMs & system design →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

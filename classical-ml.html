@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1 · Classical ML · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page on" href="classical-ml.html">1 · Classical ML</a>
+<div class="toc">
+<ul>
+<li><a href="#discriminative-ml-vs-generative-ai">Discriminative ML vs generative AI</a></li>
+<li><a href="#linear-regression">Linear regression</a></li>
+<li><a href="#logistic-regression">Logistic regression</a></li>
+<li><a href="#support-vector-machines">Support vector machines</a></li>
+</ul>
+</div>
+
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+</nav>
+<main>
+<h1 id="part-1-classical-ml">Part 1 · Classical ML</h1>
+<p>Four topics that fix the vocabulary for everything later: model, loss, gradient, decision boundary.</p>
+<h2 id="discriminative-ml-vs-generative-ai">Discriminative ML vs generative AI</h2>
+<p>A discriminative model learns the boundary between answers; a generative model learns how the data itself is distributed, so it can produce new data.</p>
+<p><strong>Why the split exists.</strong> Every supervised problem has inputs x and labels y. You can ask two different questions of the same data:</p>
+<ul>
+<li>Discriminative: given x, what is y? It models P(y | x).</li>
+<li>Generative: what do x and y look like together? It models P(x, y), or just P(x) when there are no labels.</li>
+</ul>
+<p>The first question is easier, because the model never has to explain the input. A fraud classifier does not need to know how to write a transaction, only how to separate two kinds.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Discriminative</th>
+<th>Generative</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Learns</td>
+<td>P(y | x), a boundary</td>
+<td>P(x) or P(x, y), a distribution</td>
+</tr>
+<tr>
+<td>Output</td>
+<td>A label or a number</td>
+<td>New data: text, image, audio, code</td>
+</tr>
+<tr>
+<td>Output space</td>
+<td>Small and fixed (2 classes, 1 number)</td>
+<td>Huge (every possible sentence)</td>
+</tr>
+<tr>
+<td>Classic models</td>
+<td>Linear / logistic regression, SVM, random forest, CNN classifier</td>
+<td>Naive Bayes, GMM, VAE, GAN, diffusion, GPT-style LLM</td>
+</tr>
+<tr>
+<td>Training signal</td>
+<td>Labelled examples</td>
+<td>Mostly unlabelled data: predict the missing or next piece</td>
+</tr>
+<tr>
+<td>Evaluation</td>
+<td>Accuracy, precision, recall, AUC, RMSE</td>
+<td>Harder: perplexity, human rating, task benchmarks</td>
+</tr>
+<tr>
+<td>Failure mode</td>
+<td>Wrong label</td>
+<td>Fluent but false output (hallucination)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Worked contrast.</strong> Take 10,000 support emails labelled <em>refund</em> or <em>other</em>.</p>
+<ul>
+<li>A discriminative model reads an email and returns <code>refund: 0.93</code>.</li>
+<li>A generative model, asked to continue "Dear customer, regarding your refund", writes the rest of the reply.</li>
+</ul>
+<p>A generative model can also be used to classify (ask an LLM "is this a refund request?"), which is why the line blurs in practice. It costs roughly 1,000 times more per call than logistic regression, so the choice is economic as much as technical.</p>
+<p><strong>Mental model.</strong> Discriminative: draw a line between cats and dogs. Generative: learn to draw a cat. The second implies the first, at a much higher price.</p>
+<p><strong>When not to use generative AI.</strong> Tabular data with labels, a fixed set of outputs, a need for calibrated probabilities, or latency under 10 ms. Parts 1 and 2 cover those cases; a gradient-boosted tree still wins most tabular problems.</p>
+<p>The rest of this part is discriminative. Generative models start with the Transformer in Part 2.</p>
+<h2 id="linear-regression">Linear regression</h2>
+<p>Linear regression predicts a number as a weighted sum of the inputs, with weights chosen to make the squared error as small as possible.</p>
+<p><strong>Why it exists.</strong> You have past examples (flat size, price) and want the price of a new flat. The simplest guess that uses the data is a straight line.</p>
+<p><strong>Three ingredients.</strong> Every model in this document has the same three; only their shapes change.</p>
+<ol>
+<li>Model: how inputs become a prediction.</li>
+<li>Loss: one number saying how wrong the predictions are.</li>
+<li>Optimiser: a rule that changes the weights to lower the loss.</li>
+</ol>
+<div class="math">\[\hat{y} = w^\top x + b \qquad L(w,b) = \frac{1}{n}\sum_{i=1}^{n}(\hat{y}_i - y_i)^2\]</div>
+
+<p><strong>Why squared error.</strong> It punishes big misses more than small ones, it is smooth so it has a gradient everywhere, and it is the maximum-likelihood answer if the noise is Gaussian.</p>
+<p><strong>Gradient descent.</strong> The gradient points uphill on the loss surface, so step the other way. The learning rate η is the step size.</p>
+<div class="math">\[w \leftarrow w - \eta \cdot \frac{2}{n}\sum_i (\hat{y}_i - y_i)\,x_i \qquad b \leftarrow b - \eta \cdot \frac{2}{n}\sum_i (\hat{y}_i - y_i)\]</div>
+
+<p>Linear regression also has an exact answer, w = (XᵀX)⁻¹Xᵀy. Gradient descent is shown because it is the method every later model uses.</p>
+<p><strong>Example.</strong> Data generated from y = 3x + 4 plus noise; the loop recovers 2.99 and 3.99.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">X</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">100</span><span class="p">)</span>
+<span class="n">y</span> <span class="o">=</span> <span class="mi">3</span> <span class="o">*</span> <span class="n">X</span> <span class="o">+</span> <span class="mi">4</span> <span class="o">+</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">100</span><span class="p">)</span>
+
+<span class="n">w</span> <span class="o">=</span> <span class="n">b</span> <span class="o">=</span> <span class="mf">0.0</span>
+<span class="n">lr</span> <span class="o">=</span> <span class="mf">0.01</span>
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2000</span><span class="p">):</span>
+    <span class="n">err</span> <span class="o">=</span> <span class="n">w</span> <span class="o">*</span> <span class="n">X</span> <span class="o">+</span> <span class="n">b</span> <span class="o">-</span> <span class="n">y</span>              <span class="c1"># prediction minus truth</span>
+    <span class="n">w</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">err</span> <span class="o">*</span> <span class="n">X</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>   <span class="c1"># dL/dw</span>
+    <span class="n">b</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">err</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>         <span class="c1"># dL/db</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="nb">round</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>      <span class="c1"># 2.99 3.99</span>
+</code></pre></div>
+
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Learning rate too high: the loss grows instead of shrinking. Here anything above about 0.03 diverges.</li>
+<li>Unscaled features: one feature in rupees and one in square feet makes the loss surface a narrow valley. Standardise first.</li>
+<li>Outliers: squared error lets one bad point drag the line. Use Huber loss.</li>
+<li>Correlated features: weights become unstable. Add L2 (ridge) or L1 (lasso) regularisation.</li>
+</ul>
+<p><strong>When not to use it.</strong> The relationship is clearly curved, or the target is a category. A category needs the next section.</p>
+<h2 id="logistic-regression">Logistic regression</h2>
+<p>Logistic regression is linear regression with its output squashed into a probability between 0 and 1, trained with a loss made for probabilities.</p>
+<p><strong>Why it exists.</strong> For a yes/no target, a straight line predicts values like 1.7 or −0.4, which mean nothing. We need an output that is always a valid probability.</p>
+<p><strong>The fix.</strong> Keep the weighted sum z = wᵀx + b, then pass it through the sigmoid.</p>
+<div class="math">\[\sigma(z) = \frac{1}{1 + e^{-z}} \qquad \hat{p} = \sigma(w^\top x + b)\]</div>
+
+<p>The weighted sum z is the log-odds: z = 0 means 50%, z = 2 means about 88%. The decision boundary is still a straight line (z = 0), so this is a linear classifier.</p>
+<p><strong>The loss.</strong> Squared error works badly on probabilities, so use cross-entropy (log loss). It is the negative log-likelihood of the labels, and it punishes confident wrong answers heavily.</p>
+<div class="math">\[L = -\frac{1}{n}\sum_i \big[\, y_i \log \hat{p}_i + (1 - y_i)\log(1 - \hat{p}_i) \,\big]\]</div>
+
+<p>The gradient comes out as (p̂ − y)·x, the same shape as linear regression. That is not a coincidence; sigmoid and cross-entropy are a matched pair.</p>
+<p><strong>Example.</strong> Flag transactions as suspicious from one feature, the amount. Accuracy on this synthetic data is 96%.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">amt</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">50</span><span class="p">,</span> <span class="mi">15</span><span class="p">,</span> <span class="mi">200</span><span class="p">),</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">120</span><span class="p">,</span> <span class="mi">25</span><span class="p">,</span> <span class="mi">200</span><span class="p">)]</span>
+<span class="n">lab</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">200</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">200</span><span class="p">)]</span>       <span class="c1"># 0 = normal, 1 = suspicious</span>
+<span class="n">x</span> <span class="o">=</span> <span class="p">(</span><span class="n">amt</span> <span class="o">-</span> <span class="n">amt</span><span class="o">.</span><span class="n">mean</span><span class="p">())</span> <span class="o">/</span> <span class="n">amt</span><span class="o">.</span><span class="n">std</span><span class="p">()</span>             <span class="c1"># standardise</span>
+
+<span class="n">w</span> <span class="o">=</span> <span class="n">b</span> <span class="o">=</span> <span class="mf">0.0</span>
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1000</span><span class="p">):</span>
+    <span class="n">p</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">w</span> <span class="o">*</span> <span class="n">x</span> <span class="o">+</span> <span class="n">b</span><span class="p">)))</span>         <span class="c1"># sigmoid</span>
+    <span class="n">w</span> <span class="o">-=</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="p">((</span><span class="n">p</span> <span class="o">-</span> <span class="n">lab</span><span class="p">)</span> <span class="o">*</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>          <span class="c1"># gradient of cross-entropy</span>
+    <span class="n">b</span> <span class="o">-=</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="p">(</span><span class="n">p</span> <span class="o">-</span> <span class="n">lab</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(((</span><span class="n">p</span> <span class="o">&gt;</span> <span class="mf">0.5</span><span class="p">)</span> <span class="o">==</span> <span class="n">lab</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">())</span>               <span class="c1"># about 0.96</span>
+</code></pre></div>
+
+<p><strong>More than two classes.</strong> Replace sigmoid with softmax, which turns a vector of scores into probabilities that sum to 1. Softmax is the last layer of every LLM, over a vocabulary of about 100,000 tokens.</p>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Imbalanced classes: with 0.1% fraud, predicting "never fraud" is 99.9% accurate. Judge by precision, recall and PR-AUC, and move the 0.5 threshold.</li>
+<li>Perfectly separable data: weights grow without limit. Regularise.</li>
+<li>Non-linear boundary: a line cannot separate a ring from its centre. Add features, or move to SVMs or neural networks.</li>
+</ul>
+<p><strong>When to use it.</strong> As the first baseline for any classification problem, and whenever someone must be able to read the weights, as in credit scoring.</p>
+<h2 id="support-vector-machines">Support vector machines</h2>
+<p>An SVM picks the separating line that stays as far as possible from the nearest points of both classes.</p>
+<p><strong>Why it exists.</strong> Logistic regression finds <em>a</em> line that separates the classes. Usually many lines do. The one with the widest empty corridor around it is the most likely to hold up on new data.</p>
+<p><strong>Mechanics.</strong></p>
+<ul>
+<li>Margin: the width of the corridor between the classes, equal to 2 / ‖w‖. Maximising the margin means minimising ‖w‖.</li>
+<li>Support vectors: the few points sitting on the corridor's edge. They alone define the boundary; delete any other point and nothing changes.</li>
+<li>Soft margin: real data overlaps, so allow some points inside the corridor and charge a penalty C for each. Large C means few violations and a narrow margin; small C means a wide margin and more tolerance.</li>
+</ul>
+<div class="math">\[\min_{w,b}\ \tfrac{1}{2}\lVert w \rVert^2 + C\sum_i \max\big(0,\ 1 - y_i(w^\top x_i + b)\big)\]</div>
+
+<p>The second term is the hinge loss. It is zero for points safely on the right side, which is why most points have no influence.</p>
+<p><strong>The kernel trick.</strong> If no line separates the data, map it to a higher dimension where one does. The SVM maths only ever needs dot products between points, so a kernel function K(a, b) can return the dot product in the higher space without ever computing the mapping. The RBF kernel corresponds to an infinite-dimensional space.</p>
+<p><strong>Example.</strong> Two interleaved half-moons. A linear kernel scores 84%, the RBF kernel 98%.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.svm</span><span class="w"> </span><span class="kn">import</span> <span class="n">SVC</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.datasets</span><span class="w"> </span><span class="kn">import</span> <span class="n">make_moons</span>
+
+<span class="n">X</span><span class="p">,</span> <span class="n">y</span> <span class="o">=</span> <span class="n">make_moons</span><span class="p">(</span><span class="mi">300</span><span class="p">,</span> <span class="n">noise</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span> <span class="n">random_state</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">kernel</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"linear"</span><span class="p">,</span> <span class="s2">"rbf"</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">kernel</span><span class="p">,</span> <span class="n">SVC</span><span class="p">(</span><span class="n">kernel</span><span class="o">=</span><span class="n">kernel</span><span class="p">)</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">y</span><span class="p">)</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span>
+<span class="c1"># linear 0.84</span>
+<span class="c1"># rbf 0.98</span>
+</code></pre></div>
+
+<p><strong>Trade-offs.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Strength</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Works well with few samples and many features (text, genomics)</td>
+<td>Training time grows between n² and n³; slow past about 100,000 rows</td>
+</tr>
+<tr>
+<td>Kernels give non-linear boundaries without designing features</td>
+<td>Outputs a score, not a probability</td>
+</tr>
+<tr>
+<td>Few hyperparameters: C, kernel, gamma</td>
+<td>Must scale features; sensitive to C and gamma</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>When not to use it.</strong> Large datasets, images, audio or text at scale. There the features themselves must be learned, which is what neural networks do, and what Part 2 is about.</p>
+<div class="pager"><span><a href="index.html">← Overview</a></span><span><a href="neural-networks.html">2 · Neural networks →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>
