@@ -29,6 +29,8 @@
 </ul>
 </div>
 
+<a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
 <h1 id="part-6-frameworks">Part 6 · Frameworks</h1>
@@ -202,6 +204,7 @@
 <span class="nb">print</span><span class="p">(</span><span class="n">out</span><span class="p">[</span><span class="s2">"structured_response"</span><span class="p">])</span>               <span class="c1"># Dispute(category=..., amount=49.99)</span>
 </code></pre></div>
 
+<p>The full component-by-component API is on the <a href="langchain-reference.html">LangChain reference</a> page.</p>
 <p><strong>Around the library.</strong> LangSmith is the hosted tracing and evaluation product; LangGraph is the lower-level runtime in the next section.</p>
 <p><strong>Trade-offs.</strong></p>
 <ul>
@@ -606,7 +609,7 @@
 </table></div>
 <p><strong>Security notes.</strong> A webhook trigger is a public endpoint: authenticate it. The agent's tools run with the credentials attached to their nodes, so give each a least-privilege account. Review community nodes before installing; they run inside your instance.</p>
 <p><strong>When not to use it.</strong> The core of the product is the agent's logic rather than the integrations, you need rigorous tests and reviews on every change, or latency must be low. Write that part in code and let n8n handle the triggers and connectors around it.</p>
-<div class="pager"><span><a href="agents-mcp.html">← 5 · Prompts, agents, MCP</a></span><span></span></div>
+<div class="pager"><span><a href="agents-mcp.html">← 5 · Prompts, agents, MCP</a></span><span><a href="langchain-reference.html">6a · LangChain reference →</a></span></div>
 <footer>Last updated 26 November 2026.</footer>
 </main>
 </div>

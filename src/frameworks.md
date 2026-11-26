@@ -93,6 +93,8 @@ out = agent.invoke({"messages": [{"role": "user", "content": "I was charged 49.9
 print(out["structured_response"])               # Dispute(category=..., amount=49.99)
 ```
 
+The full component-by-component API is on the [LangChain reference](langchain-reference.html) page.
+
 **Around the library.** LangSmith is the hosted tracing and evaluation product; LangGraph is the lower-level runtime in the next section.
 
 **Trade-offs.**

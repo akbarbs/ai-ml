@@ -146,6 +146,170 @@ print(study.best_params)
 
 **When not to fine-tune.** The facts change weekly, you have under a few hundred examples, or you have not yet tried a better prompt with retrieval.
 
+## LLM evaluation metrics
+
+Evaluating a language model means scoring open-ended text, so no single metric works; you pick a small set that matches the task and accept that each one measures only part of quality.
+
+**Why it is harder than classification.** A classifier's output is one of a few labels, so it is right or wrong. An LLM's answer can be correct in thousands of wordings, partly correct, fluent but false, or correct but unsafe. Part 1's metrics (precision, recall, F1) still apply whenever the LLM's output is reduced to a label; this section covers what to do when it is not.
+
+**Four families.**
+
+| Family | Compares | Cost | Trust |
+| --- | --- | --- | --- |
+| Intrinsic | The model's probabilities against real text | Cheap | Says little about usefulness |
+| Reference-based | Output against a human-written answer | Cheap | Penalises valid rewordings |
+| Reference-free (judged) | Output against a rubric, by a model or a person | Medium to high | Depends on the judge |
+| Operational | The system's speed, cost and reliability | Cheap | Exact |
+
+**Intrinsic: perplexity.** How surprised the model is by real text. It is the exponential of the average negative log-probability the model gave to each actual next token.
+
+```latex
+\mathrm{PPL} = \exp\!\Big(-\frac{1}{N}\sum_{t=1}^{N} \log P(x_t \mid x_{1..t-1})\Big)
+```
+
+A perplexity of 10 means the model was, on average, as uncertain as if choosing among 10 equally likely tokens. Lower is better. It is the training loss in another form, useful for comparing checkpoints of one model, and not comparable across models with different tokenisers.
+
+**Reference-based metrics.**
+
+| Metric | Measures | Typical task | Weakness |
+| --- | --- | --- | --- |
+| Exact match (EM) | Output equals the reference after normalising | Short factual QA, extraction | Any rewording scores 0 |
+| Token F1 | Overlap of words: precision and recall of tokens | Extractive QA | Ignores word order and meaning |
+| BLEU | Precision of 1- to 4-grams, with a penalty for being too short | Translation | Blind to synonyms; weak on single sentences |
+| ROUGE-N | Recall of n-grams from the reference | Summarisation | Rewards copying |
+| ROUGE-L | Longest common subsequence with the reference | Summarisation | Same |
+| METEOR, chrF | Overlap allowing stems, synonyms, or characters | Translation, morphologically rich languages | Still surface-level |
+| BERTScore | Similarity of contextual embeddings, token by token | Any generation | Needs a model; scores cluster in a narrow range |
+| COMET | A trained model scoring source, output and reference | Translation | Language coverage varies |
+
+BLEU is precision-oriented (is what I said in the reference?) and ROUGE is recall-oriented (did I cover the reference?). That is why one became the translation standard and the other the summarisation standard.
+
+**Reference-free metrics.** Scored against the input and a rubric, usually by a judge model.
+
+| Metric | Question |
+| --- | --- |
+| Faithfulness (groundedness) | Is every claim in the answer supported by the provided context? |
+| Answer relevance | Does the answer address the question asked? |
+| Context precision | Of the retrieved chunks, how many were relevant? |
+| Context recall | Was everything needed to answer actually retrieved? |
+| Hallucination rate | Share of answers containing an unsupported claim |
+| Coherence, fluency | Is it well-formed and logically ordered? |
+| Toxicity, bias, PII leakage | Does it contain content it must not? |
+| Refusal correctness | Does it refuse what it should, and only that? |
+
+The first four are the standard RAG set: two score the generator, two score the retriever. Scoring them separately tells you which half to fix (Part 4).
+
+**Task and agent metrics.**
+
+| Metric | Used for |
+| --- | --- |
+| Functional correctness (pass@k) | Code generation: do the unit tests pass in k attempts? |
+| Schema validity rate | Structured output: does it parse and validate? |
+| Task success rate | Agents: was the goal state reached? |
+| Tool-call accuracy | Agents: right tool, right arguments |
+| Trajectory efficiency | Agents: steps, tokens and cost taken to succeed |
+| Benchmark accuracy | Public suites such as MMLU (knowledge), GSM8K (maths), HumanEval and SWE-bench (code) |
+
+Public benchmark scores saturate and leak into training data. Treat them as a coarse filter, and decide on your own task set.
+
+**Operational metrics.**
+
+| Metric | Meaning |
+| --- | --- |
+| Time to first token (TTFT) | Delay before output starts; what users feel |
+| Tokens per second | Generation speed |
+| p50 / p95 / p99 latency | Typical and tail response times |
+| Cost per request | Input and output tokens times their prices |
+| Error and timeout rate | Reliability of the dependency |
+| Cache hit rate | Share of calls served from prompt or semantic cache |
+
+**Example.** Computed by hand with NumPy and plain Python. Run; the printed values are real.
+
+```python
+import numpy as np
+from collections import Counter
+
+# Perplexity: probabilities the model gave to the four tokens that actually came next
+p_true = np.array([0.5, 0.25, 0.125, 0.5])
+print(round(float(np.exp(-np.log(p_true).mean())), 3))        # 3.364
+
+def toks(s):
+    return s.lower().replace(".", " ").split()
+
+ref  = "Refunds are processed within 5 business days."
+pred = "Refunds take up to 5 business days."
+
+# Exact match and token F1
+print(int(toks(pred) == toks(ref)))                           # 0
+common = sum((Counter(toks(pred)) & Counter(toks(ref))).values())   # 4 shared words
+precision, recall = common / len(toks(pred)), common / len(toks(ref))
+print(round(2 * precision * recall / (precision + recall), 3))      # 0.571
+
+# ROUGE-L: longest common subsequence
+def lcs(a, b):
+    dp = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            dp[i + 1][j + 1] = dp[i][j] + 1 if x == y else max(dp[i][j + 1], dp[i + 1][j])
+    return dp[-1][-1]
+
+l = lcs(toks(pred), toks(ref))                                # 4: refunds, 5, business, days
+P, R = l / len(toks(pred)), l / len(toks(ref))
+print(round(2 * P * R / (P + R), 3))                          # 0.571
+```
+
+The prediction means the same as the reference and scores 0 on exact match and 0.57 on overlap. That gap is the reason judged metrics exist.
+
+**LLM as judge.** A model scores the output against a rubric. A minimal faithfulness judge:
+
+```python
+JUDGE = """You are grading an answer for faithfulness to a context.
+
+<context>{context}</context>
+<answer>{answer}</answer>
+
+List each factual claim in the answer and say whether the context supports it.
+Then give the verdict on the last line as: SCORE: <supported claims>/<total claims>"""
+
+def faithfulness(answer, context, llm):
+    out = llm(JUDGE.format(context=context, answer=answer))
+    supported, total = out.rsplit("SCORE:", 1)[1].strip().split("/")
+    return int(supported) / int(total)
+```
+
+Rules that make a judge usable:
+
+1. Ask for reasoning before the score. A score given first is not anchored to anything.
+2. Use a narrow rubric with a small scale, or countable units as above. A 1 to 10 "quality" score is noise.
+3. Validate the judge against 50 to 100 human-labelled examples and report its agreement.
+4. Use a different model from the one being judged where possible; models favour their own output.
+5. For close calls, use several judges and take the majority.
+
+**Human evaluation.** Still the ground truth. Use pairwise comparison (which of two answers is better?) rather than absolute scores, measure agreement between raters, and use it to calibrate the automatic metrics rather than to score every release.
+
+**Choosing a set.**
+
+| Task | Core metrics |
+| --- | --- |
+| Classification or extraction with an LLM | Precision, recall, F1; schema validity |
+| Short factual QA | Exact match, token F1 |
+| RAG | Faithfulness, answer relevance, context precision, context recall; recall@k for the retriever |
+| Summarisation | Faithfulness (judged), ROUGE-L as a regression check |
+| Translation | COMET or chrF, plus human review on a sample |
+| Code generation | pass@k on tests |
+| Agents | Task success, tool-call accuracy, steps and cost per task |
+| Any production system | TTFT, p95 latency, cost per request, safety checks |
+
+**Putting it to work.** Build a golden set of 100 to 500 real cases, including adversarial ones. Run it on every prompt, model or retrieval change. Fail the build when a threshold regresses, as Part 7 describes. Sample production traffic into the set so it tracks what users actually ask.
+
+**Failure modes.**
+
+- Optimising the metric instead of the task: a summary can score well on ROUGE by copying sentences.
+- Unvalidated judges: a judge that agrees with humans 70% of the time gives you a number, not a measurement.
+- Benchmark contamination: test items seen in training inflate scores.
+- Averages hiding tail failures: a 95% pass rate with the failing 5% all in one customer segment.
+- Non-determinism: the same prompt scores differently across runs. Fix the temperature for evaluation and report variation across repeats.
+
 ## Generative AI system design
 
 A generative AI system is an ordinary distributed system wrapped around one slow, expensive, non-deterministic dependency, and the design work is containing those three properties.

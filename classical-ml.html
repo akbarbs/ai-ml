@@ -18,7 +18,9 @@
 <li><a href="#discriminative-ml-vs-generative-ai">Discriminative ML vs generative AI</a></li>
 <li><a href="#linear-regression">Linear regression</a></li>
 <li><a href="#logistic-regression">Logistic regression</a></li>
+<li><a href="#softmax-function">Softmax function</a></li>
 <li><a href="#support-vector-machines">Support vector machines</a></li>
+<li><a href="#model-performance-metrics">Model performance metrics</a></li>
 </ul>
 </div>
 
@@ -27,6 +29,8 @@
 <a class="page" href="rag.html">4 · RAG</a>
 <a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
 <a class="page" href="frameworks.html">6 · Frameworks</a>
+<a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
 <h1 id="part-1-classical-ml">Part 1 · Classical ML</h1>
@@ -167,6 +171,91 @@
 <li>Non-linear boundary: a line cannot separate a ring from its centre. Add features, or move to SVMs or neural networks.</li>
 </ul>
 <p><strong>When to use it.</strong> As the first baseline for any classification problem, and whenever someone must be able to read the weights, as in credit scoring.</p>
+<h2 id="softmax-function">Softmax function</h2>
+<p>Softmax turns any list of real numbers into a probability distribution: every output is between 0 and 1, and they sum to 1.</p>
+<p><strong>Why it exists.</strong> Sigmoid handles two classes with one score. With K classes a model produces K scores, called logits, that can be any size or sign. We need to turn them into probabilities while keeping their order and letting the largest score dominate.</p>
+<div class="math">\[\mathrm{softmax}(z)_i = \frac{e^{z_i}}{\sum_{j=1}^{K} e^{z_j}}\]</div>
+
+<p><strong>Why the exponential.</strong> It makes every value positive, so dividing by the sum gives valid probabilities. It also turns differences between logits into ratios between probabilities: a logit 1 higher is always e ≈ 2.72 times more probable, whatever the absolute values.</p>
+<p><strong>Properties.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Outputs in (0, 1), summing to 1</td>
+<td>A valid distribution over K classes</td>
+</tr>
+<tr>
+<td>Order-preserving</td>
+<td>The largest logit gets the largest probability</td>
+</tr>
+<tr>
+<td>Shift-invariant</td>
+<td>Adding the same constant to every logit changes nothing</td>
+</tr>
+<tr>
+<td>Not scale-invariant</td>
+<td>Multiplying the logits sharpens or flattens the result; this is what temperature does</td>
+</tr>
+<tr>
+<td>Reduces to sigmoid for K = 2</td>
+<td>softmax([z, 0])₁ = σ(z)</td>
+</tr>
+<tr>
+<td>Soft version of argmax</td>
+<td>As logits grow apart, the output approaches a one-hot vector</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Temperature.</strong> Divide the logits by T before applying softmax.</p>
+<div class="math">\[\mathrm{softmax}(z / T)_i = \frac{e^{z_i / T}}{\sum_j e^{z_j / T}}\]</div>
+
+<p>T below 1 sharpens the distribution toward the top choice. T above 1 flattens it. As T approaches 0 it becomes argmax; as T grows it becomes uniform. This is the temperature setting of every LLM.</p>
+<p><strong>Paired loss.</strong> With cross-entropy, where y is the one-hot true label, the gradient with respect to the logits is simply the predicted probabilities minus the truth. This is the same form as in logistic regression.</p>
+<div class="math">\[L = -\sum_i y_i \log p_i \qquad \frac{\partial L}{\partial z_i} = p_i - y_i\]</div>
+
+<p><strong>Example.</strong> Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="mf">1.0</span><span class="p">):</span>
+    <span class="n">z</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="nb">float</span><span class="p">)</span> <span class="o">/</span> <span class="n">T</span>
+    <span class="n">e</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">z</span> <span class="o">-</span> <span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>     <span class="c1"># subtract the max: avoids overflow</span>
+    <span class="k">return</span> <span class="n">e</span> <span class="o">/</span> <span class="n">e</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+<span class="n">z</span> <span class="o">=</span> <span class="p">[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>             <span class="c1"># [0.659 0.242 0.099]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>      <span class="c1"># [0.864 0.117 0.019]   sharper</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="mf">2.0</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>      <span class="c1"># [0.502 0.304 0.194]   flatter</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">softmax</span><span class="p">([</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">1001</span><span class="p">,</span> <span class="mi">1002</span><span class="p">])</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>           <span class="c1"># [0.09 0.245 0.665]  no overflow</span>
+
+<span class="n">p</span><span class="p">,</span> <span class="n">y</span> <span class="o">=</span> <span class="n">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span>               <span class="c1"># true class is the first</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">])),</span> <span class="mi">3</span><span class="p">))</span>                <span class="c1"># 0.417   cross-entropy loss</span>
+<span class="nb">print</span><span class="p">((</span><span class="n">p</span> <span class="o">-</span> <span class="n">y</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>                              <span class="c1"># [-0.341 0.242 0.099]   gradient</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">softmax</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">4</span><span class="p">))</span>                    <span class="c1"># [0.8176 0.1824]; sigmoid(1.5) = 0.8176</span>
+</code></pre></div>
+
+<p><strong>Numerical stability.</strong> <code>exp(1000)</code> overflows. Subtracting the largest logit first is safe because softmax is shift-invariant. Libraries go further and compute log-softmax directly, which is why PyTorch's <code>CrossEntropyLoss</code> takes raw logits; applying softmax yourself before that loss is a common bug.</p>
+<p><strong>Where it appears.</strong></p>
+<ul>
+<li>Output layer of any multi-class classifier.</li>
+<li>Final layer of an LLM, over the whole vocabulary, to pick the next token.</li>
+<li>Inside attention, to turn query-key scores into weights (Part 2).</li>
+<li>Knowledge distillation, where a high temperature exposes the teacher's relative preferences.</li>
+</ul>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Probabilities are not calibrated confidence. A network can output 0.99 and be wrong; check calibration (see the metrics section below).</li>
+<li>Softmax assumes exactly one class is correct. For multi-label problems, where several can be true at once, use an independent sigmoid per class.</li>
+<li>It always sums to 1, so an input unlike anything seen in training still gets a confident-looking answer. There is no built-in "none of these".</li>
+<li>Over a very large vocabulary the denominator is expensive; training tricks such as sampled softmax approximate it.</li>
+</ul>
 <h2 id="support-vector-machines">Support vector machines</h2>
 <p>An SVM picks the separating line that stays as far as possible from the nearest points of both classes.</p>
 <p><strong>Why it exists.</strong> Logistic regression finds <em>a</em> line that separates the classes. Usually many lines do. The one with the widest empty corridor around it is the most likely to hold up on new data.</p>
@@ -215,6 +304,254 @@
 </tbody>
 </table></div>
 <p><strong>When not to use it.</strong> Large datasets, images, audio or text at scale. There the features themselves must be learned, which is what neural networks do, and what Part 2 is about.</p>
+<h2 id="model-performance-metrics">Model performance metrics</h2>
+<p>A metric is the number you agree to judge a model by, and choosing the wrong one, usually accuracy, is how a useless model gets shipped.</p>
+<p><strong>Why accuracy is not enough.</strong> Suppose 5% of transactions are fraud. A model that says "never fraud" is 95% accurate and catches nothing. The metrics below separate the kinds of mistake.</p>
+<p><strong>The confusion matrix.</strong> Every binary metric is built from four counts.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Predicted positive</th>
+<th>Predicted negative</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Actually positive</td>
+<td>True positive (TP)</td>
+<td>False negative (FN): a miss</td>
+</tr>
+<tr>
+<td>Actually negative</td>
+<td>False positive (FP): a false alarm</td>
+<td>True negative (TN)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Classification metrics.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Formula</th>
+<th>Question it answers</th>
+<th>Use when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Accuracy</td>
+<td>(TP + TN) / all</td>
+<td>How often is it right?</td>
+<td>Classes are balanced and errors cost the same</td>
+</tr>
+<tr>
+<td>Precision</td>
+<td>TP / (TP + FP)</td>
+<td>Of those flagged, how many were real?</td>
+<td>False alarms are costly: blocking a good customer</td>
+</tr>
+<tr>
+<td>Recall (sensitivity, TPR)</td>
+<td>TP / (TP + FN)</td>
+<td>Of the real ones, how many were caught?</td>
+<td>Misses are costly: fraud, disease, sanctions hits</td>
+</tr>
+<tr>
+<td>Specificity (TNR)</td>
+<td>TN / (TN + FP)</td>
+<td>Of the negatives, how many were cleared?</td>
+<td>Paired with recall in screening</td>
+</tr>
+<tr>
+<td>False positive rate</td>
+<td>FP / (FP + TN)</td>
+<td>How many negatives raise an alarm?</td>
+<td>Sizing a review team's workload</td>
+</tr>
+<tr>
+<td>F1</td>
+<td>2PR / (P + R)</td>
+<td>One number balancing precision and recall</td>
+<td>You need a single score and classes are imbalanced</td>
+</tr>
+<tr>
+<td>F-beta</td>
+<td>(1 + β²)PR / (β²P + R)</td>
+<td>The same, weighting recall β times as much</td>
+<td>Recall matters more (β = 2) or less (β = 0.5)</td>
+</tr>
+<tr>
+<td>ROC-AUC</td>
+<td>Area under TPR against FPR</td>
+<td>Does it rank positives above negatives?</td>
+<td>Comparing models independent of threshold</td>
+</tr>
+<tr>
+<td>PR-AUC (average precision)</td>
+<td>Area under precision against recall</td>
+<td>The same, focused on the positive class</td>
+<td>Positives are rare</td>
+</tr>
+<tr>
+<td>Log loss</td>
+<td>Cross-entropy of predicted probabilities</td>
+<td>Are the probabilities themselves good?</td>
+<td>Probabilities feed a downstream decision</td>
+</tr>
+<tr>
+<td>MCC</td>
+<td>Correlation between prediction and truth</td>
+<td>A balanced single score using all four cells</td>
+<td>Heavy imbalance</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Precision and recall trade off.</strong> Most models output a score, and a threshold turns it into a decision. Lowering the threshold catches more positives (recall up) and raises more false alarms (precision down). The threshold is a business decision: it is set by the relative cost of a miss and a false alarm.</p>
+<p><strong>Example.</strong> 1,000 transactions, 50 fraudulent. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.metrics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span><span class="n">confusion_matrix</span><span class="p">,</span> <span class="n">accuracy_score</span><span class="p">,</span> <span class="n">precision_score</span><span class="p">,</span> <span class="n">recall_score</span><span class="p">,</span>
+                             <span class="n">f1_score</span><span class="p">,</span> <span class="n">roc_auc_score</span><span class="p">,</span> <span class="n">average_precision_score</span><span class="p">,</span> <span class="n">log_loss</span><span class="p">)</span>
+
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">y</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">950</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">50</span><span class="p">)]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>            <span class="c1"># 5% fraud</span>
+<span class="n">score</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">rng</span><span class="o">.</span><span class="n">beta</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">950</span><span class="p">),</span> <span class="n">rng</span><span class="o">.</span><span class="n">beta</span><span class="p">(</span><span class="mi">5</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">50</span><span class="p">)]</span>       <span class="c1"># model's fraud probability</span>
+
+<span class="n">pred</span> <span class="o">=</span> <span class="p">(</span><span class="n">score</span> <span class="o">&gt;=</span> <span class="mf">0.5</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
+<span class="n">tn</span><span class="p">,</span> <span class="n">fp</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="n">tp</span> <span class="o">=</span> <span class="n">confusion_matrix</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">pred</span><span class="p">)</span><span class="o">.</span><span class="n">ravel</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">tn</span><span class="p">,</span> <span class="n">fp</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="n">tp</span><span class="p">)</span>                                <span class="c1"># 932 18 9 41</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">accuracy_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">pred</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>             <span class="c1"># 0.973</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">precision_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">pred</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>            <span class="c1"># 0.695   41 / (41 + 18)</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">recall_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">pred</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>               <span class="c1"># 0.82    41 / (41 + 9)</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">f1_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">pred</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>                   <span class="c1"># 0.752</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">roc_auc_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">score</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>             <span class="c1"># 0.986   uses scores, not decisions</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">average_precision_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">score</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>   <span class="c1"># 0.813   PR-AUC</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">log_loss</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">score</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>                  <span class="c1"># 0.239</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">accuracy_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1000</span><span class="p">)))</span>             <span class="c1"># 0.95    the "never fraud" model</span>
+
+<span class="n">low</span> <span class="o">=</span> <span class="p">(</span><span class="n">score</span> <span class="o">&gt;=</span> <span class="mf">0.3</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>                     <span class="c1"># lower the threshold</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">precision_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">low</span><span class="p">),</span> <span class="mi">3</span><span class="p">),</span> <span class="nb">round</span><span class="p">(</span><span class="n">recall_score</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">low</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>   <span class="c1"># 0.241 0.98</span>
+</code></pre></div>
+
+<p>Reading it: at threshold 0.5 the model catches 82% of fraud, and 70% of its alerts are real. At 0.3 it catches 98%, but only 24% of alerts are real, so the review queue more than triples (about 203 alerts instead of 59). Accuracy barely distinguishes this model (0.973) from one that does nothing (0.95). ROC-AUC of 0.986 looks excellent while PR-AUC of 0.813 is the more honest figure, because negatives outnumber positives 19 to 1.</p>
+<p><strong>Multi-class averaging.</strong> Compute the metric per class, then combine.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Average</th>
+<th>How</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Macro</td>
+<td>Plain mean over classes</td>
+<td>Every class counts equally; rare classes matter</td>
+</tr>
+<tr>
+<td>Weighted</td>
+<td>Mean weighted by class size</td>
+<td>Reflects the data's mix</td>
+</tr>
+<tr>
+<td>Micro</td>
+<td>Pool all TP, FP, FN first</td>
+<td>Dominated by large classes; equals accuracy for single-label problems</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Regression metrics.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Formula</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAE</td>
+<td>Mean absolute error</td>
+<td>Same units as the target; robust to outliers</td>
+</tr>
+<tr>
+<td>MSE</td>
+<td>Mean of (y − ŷ)²</td>
+<td>Punishes large errors; the usual training loss</td>
+</tr>
+<tr>
+<td>RMSE</td>
+<td>√MSE</td>
+<td>MSE back in the target's units</td>
+</tr>
+<tr>
+<td>R²</td>
+<td>1 − SS_residual / SS_total</td>
+<td>Share of variance explained; 1 is perfect, 0 is no better than predicting the mean</td>
+</tr>
+<tr>
+<td>MAPE</td>
+<td>Mean absolute error as a share of y</td>
+<td>Percentage error; breaks when y is near zero</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.metrics</span><span class="w"> </span><span class="kn">import</span> <span class="n">mean_absolute_error</span><span class="p">,</span> <span class="n">mean_squared_error</span><span class="p">,</span> <span class="n">r2_score</span>
+<span class="n">y_true</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">100</span><span class="p">,</span> <span class="mi">150</span><span class="p">,</span> <span class="mi">200</span><span class="p">,</span> <span class="mi">250</span><span class="p">,</span> <span class="mf">300.0</span><span class="p">])</span>
+<span class="n">y_pred</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">110</span><span class="p">,</span> <span class="mi">140</span><span class="p">,</span> <span class="mi">210</span><span class="p">,</span> <span class="mi">230</span><span class="p">,</span> <span class="mf">330.0</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">mean_absolute_error</span><span class="p">(</span><span class="n">y_true</span><span class="p">,</span> <span class="n">y_pred</span><span class="p">))</span>                    <span class="c1"># 16.0</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">mean_squared_error</span><span class="p">(</span><span class="n">y_true</span><span class="p">,</span> <span class="n">y_pred</span><span class="p">)</span> <span class="o">**</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>    <span class="c1"># 17.89  RMSE</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">r2_score</span><span class="p">(</span><span class="n">y_true</span><span class="p">,</span> <span class="n">y_pred</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>                     <span class="c1"># 0.936</span>
+</code></pre></div>
+
+<p><strong>Ranking and retrieval metrics.</strong> Used for search, recommendation and the retrieval half of RAG.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Precision@k</td>
+<td>Share of the top k results that are relevant</td>
+</tr>
+<tr>
+<td>Recall@k</td>
+<td>Share of all relevant items that appear in the top k</td>
+</tr>
+<tr>
+<td>MRR</td>
+<td>Mean of 1 / rank of the first relevant result</td>
+</tr>
+<tr>
+<td>nDCG@k</td>
+<td>Rewards relevant results more the higher they rank; 1 is the ideal order</td>
+</tr>
+</tbody>
+</table></div>
+<p>For a ranking <code>[d7, d2, d9, d4, d1]</code> with relevant set <code>{d2, d4, d8}</code>: precision@5 = 0.4, recall@5 = 0.667, reciprocal rank = 0.5, nDCG@5 = 0.498 (computed).</p>
+<p><strong>Calibration.</strong> A model is calibrated if, among predictions of 0.8, about 80% are positive. Check with a reliability plot or the Brier score (mean squared error of the probabilities). Fix with Platt scaling, isotonic regression or temperature scaling. Calibration matters whenever the probability itself is used, as in expected-loss calculations.</p>
+<p><strong>Evaluation protocol.</strong> The metric is only as good as the split it is computed on.</p>
+<ul>
+<li>Train, validation and test sets: fit on the first, choose thresholds and hyperparameters on the second, report once on the third.</li>
+<li>K-fold cross-validation when data is scarce; stratify so each fold keeps the class ratio.</li>
+<li>Time-ordered data must be split by time. A random split leaks the future into training.</li>
+<li>Report a confidence interval, for example by bootstrap, when comparing two models that are close.</li>
+</ul>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Optimising a proxy. A model tuned for AUC can still be useless at the one threshold you will operate at. Evaluate at the operating point.</li>
+<li>Leakage: a feature that encodes the label, or duplicates across the split, gives metrics that collapse in production.</li>
+<li>Shifted base rate: precision depends on how common positives are, so a figure measured at 5% prevalence does not hold at 0.5%. Recall and FPR do not have this dependence.</li>
+<li>Aggregate metrics hide subgroup failures. Slice by segment, such as region, product or customer type, before signing off.</li>
+</ul>
+<p>Metrics specific to language models, such as perplexity, BLEU, ROUGE and faithfulness, are in Part 3 under LLM evaluation metrics.</p>
 <div class="pager"><span><a href="index.html">← Overview</a></span><span><a href="neural-networks.html">2 · Neural networks →</a></span></div>
 <footer>Last updated 26 November 2026.</footer>
 </main>

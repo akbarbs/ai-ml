@@ -15,6 +15,8 @@ PAGES = [
     ("rag", "4 · RAG"),
     ("agents-mcp", "5 · Prompts, agents, MCP"),
     ("frameworks", "6 · Frameworks"),
+    ("langchain-reference", "6a · LangChain reference"),
+    ("production-patterns", "7 · Production patterns"),
 ]
 
 LATEX = re.compile(r"```latex\n(.*?)\n```", re.S)

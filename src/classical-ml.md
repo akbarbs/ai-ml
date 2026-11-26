@@ -137,6 +137,83 @@ print(((p > 0.5) == lab).mean())               # about 0.96
 
 **When to use it.** As the first baseline for any classification problem, and whenever someone must be able to read the weights, as in credit scoring.
 
+## Softmax function
+
+Softmax turns any list of real numbers into a probability distribution: every output is between 0 and 1, and they sum to 1.
+
+**Why it exists.** Sigmoid handles two classes with one score. With K classes a model produces K scores, called logits, that can be any size or sign. We need to turn them into probabilities while keeping their order and letting the largest score dominate.
+
+```latex
+\mathrm{softmax}(z)_i = \frac{e^{z_i}}{\sum_{j=1}^{K} e^{z_j}}
+```
+
+**Why the exponential.** It makes every value positive, so dividing by the sum gives valid probabilities. It also turns differences between logits into ratios between probabilities: a logit 1 higher is always e ≈ 2.72 times more probable, whatever the absolute values.
+
+**Properties.**
+
+| Property | Meaning |
+| --- | --- |
+| Outputs in (0, 1), summing to 1 | A valid distribution over K classes |
+| Order-preserving | The largest logit gets the largest probability |
+| Shift-invariant | Adding the same constant to every logit changes nothing |
+| Not scale-invariant | Multiplying the logits sharpens or flattens the result; this is what temperature does |
+| Reduces to sigmoid for K = 2 | softmax([z, 0])₁ = σ(z) |
+| Soft version of argmax | As logits grow apart, the output approaches a one-hot vector |
+
+**Temperature.** Divide the logits by T before applying softmax.
+
+```latex
+\mathrm{softmax}(z / T)_i = \frac{e^{z_i / T}}{\sum_j e^{z_j / T}}
+```
+
+T below 1 sharpens the distribution toward the top choice. T above 1 flattens it. As T approaches 0 it becomes argmax; as T grows it becomes uniform. This is the temperature setting of every LLM.
+
+**Paired loss.** With cross-entropy, where y is the one-hot true label, the gradient with respect to the logits is simply the predicted probabilities minus the truth. This is the same form as in logistic regression.
+
+```latex
+L = -\sum_i y_i \log p_i \qquad \frac{\partial L}{\partial z_i} = p_i - y_i
+```
+
+**Example.** Run; the printed values are real.
+
+```python
+import numpy as np
+
+def softmax(z, T=1.0):
+    z = np.asarray(z, float) / T
+    e = np.exp(z - z.max(axis=-1, keepdims=True))     # subtract the max: avoids overflow
+    return e / e.sum(axis=-1, keepdims=True)
+
+z = [2.0, 1.0, 0.1]
+print(softmax(z).round(3))             # [0.659 0.242 0.099]
+print(softmax(z, T=0.5).round(3))      # [0.864 0.117 0.019]   sharper
+print(softmax(z, T=2.0).round(3))      # [0.502 0.304 0.194]   flatter
+
+print(softmax([1000, 1001, 1002]).round(3))           # [0.09 0.245 0.665]  no overflow
+
+p, y = softmax(z), np.array([1, 0, 0])               # true class is the first
+print(round(float(-np.log(p[0])), 3))                # 0.417   cross-entropy loss
+print((p - y).round(3))                              # [-0.341 0.242 0.099]   gradient
+
+print(softmax([1.5, 0]).round(4))                    # [0.8176 0.1824]; sigmoid(1.5) = 0.8176
+```
+
+**Numerical stability.** `exp(1000)` overflows. Subtracting the largest logit first is safe because softmax is shift-invariant. Libraries go further and compute log-softmax directly, which is why PyTorch's `CrossEntropyLoss` takes raw logits; applying softmax yourself before that loss is a common bug.
+
+**Where it appears.**
+
+- Output layer of any multi-class classifier.
+- Final layer of an LLM, over the whole vocabulary, to pick the next token.
+- Inside attention, to turn query-key scores into weights (Part 2).
+- Knowledge distillation, where a high temperature exposes the teacher's relative preferences.
+
+**Failure modes.**
+
+- Probabilities are not calibrated confidence. A network can output 0.99 and be wrong; check calibration (see the metrics section below).
+- Softmax assumes exactly one class is correct. For multi-label problems, where several can be true at once, use an independent sigmoid per class.
+- It always sums to 1, so an input unlike anything seen in training still gets a confident-looking answer. There is no built-in "none of these".
+- Over a very large vocabulary the denominator is expensive; training tricks such as sampled softmax approximate it.
+
 ## Support vector machines
 
 An SVM picks the separating line that stays as far as possible from the nearest points of both classes.
@@ -179,3 +256,120 @@ for kernel in ("linear", "rbf"):
 | Few hyperparameters: C, kernel, gamma | Must scale features; sensitive to C and gamma |
 
 **When not to use it.** Large datasets, images, audio or text at scale. There the features themselves must be learned, which is what neural networks do, and what Part 2 is about.
+
+## Model performance metrics
+
+A metric is the number you agree to judge a model by, and choosing the wrong one, usually accuracy, is how a useless model gets shipped.
+
+**Why accuracy is not enough.** Suppose 5% of transactions are fraud. A model that says "never fraud" is 95% accurate and catches nothing. The metrics below separate the kinds of mistake.
+
+**The confusion matrix.** Every binary metric is built from four counts.
+
+| | Predicted positive | Predicted negative |
+| --- | --- | --- |
+| Actually positive | True positive (TP) | False negative (FN): a miss |
+| Actually negative | False positive (FP): a false alarm | True negative (TN) |
+
+**Classification metrics.**
+
+| Metric | Formula | Question it answers | Use when |
+| --- | --- | --- | --- |
+| Accuracy | (TP + TN) / all | How often is it right? | Classes are balanced and errors cost the same |
+| Precision | TP / (TP + FP) | Of those flagged, how many were real? | False alarms are costly: blocking a good customer |
+| Recall (sensitivity, TPR) | TP / (TP + FN) | Of the real ones, how many were caught? | Misses are costly: fraud, disease, sanctions hits |
+| Specificity (TNR) | TN / (TN + FP) | Of the negatives, how many were cleared? | Paired with recall in screening |
+| False positive rate | FP / (FP + TN) | How many negatives raise an alarm? | Sizing a review team's workload |
+| F1 | 2PR / (P + R) | One number balancing precision and recall | You need a single score and classes are imbalanced |
+| F-beta | (1 + β²)PR / (β²P + R) | The same, weighting recall β times as much | Recall matters more (β = 2) or less (β = 0.5) |
+| ROC-AUC | Area under TPR against FPR | Does it rank positives above negatives? | Comparing models independent of threshold |
+| PR-AUC (average precision) | Area under precision against recall | The same, focused on the positive class | Positives are rare |
+| Log loss | Cross-entropy of predicted probabilities | Are the probabilities themselves good? | Probabilities feed a downstream decision |
+| MCC | Correlation between prediction and truth | A balanced single score using all four cells | Heavy imbalance |
+
+**Precision and recall trade off.** Most models output a score, and a threshold turns it into a decision. Lowering the threshold catches more positives (recall up) and raises more false alarms (precision down). The threshold is a business decision: it is set by the relative cost of a miss and a false alarm.
+
+**Example.** 1,000 transactions, 50 fraudulent. Run; the printed values are real.
+
+```python
+import numpy as np
+from sklearn.metrics import (confusion_matrix, accuracy_score, precision_score, recall_score,
+                             f1_score, roc_auc_score, average_precision_score, log_loss)
+
+rng = np.random.default_rng(0)
+y = np.r_[np.zeros(950), np.ones(50)].astype(int)            # 5% fraud
+score = np.r_[rng.beta(2, 8, 950), rng.beta(5, 3, 50)]       # model's fraud probability
+
+pred = (score >= 0.5).astype(int)
+tn, fp, fn, tp = confusion_matrix(y, pred).ravel()
+print(tn, fp, fn, tp)                                # 932 18 9 41
+print(round(accuracy_score(y, pred), 3))             # 0.973
+print(round(precision_score(y, pred), 3))            # 0.695   41 / (41 + 18)
+print(round(recall_score(y, pred), 3))               # 0.82    41 / (41 + 9)
+print(round(f1_score(y, pred), 3))                   # 0.752
+print(round(roc_auc_score(y, score), 3))             # 0.986   uses scores, not decisions
+print(round(average_precision_score(y, score), 3))   # 0.813   PR-AUC
+print(round(log_loss(y, score), 3))                  # 0.239
+
+print(accuracy_score(y, np.zeros(1000)))             # 0.95    the "never fraud" model
+
+low = (score >= 0.3).astype(int)                     # lower the threshold
+print(round(precision_score(y, low), 3), round(recall_score(y, low), 3))   # 0.241 0.98
+```
+
+Reading it: at threshold 0.5 the model catches 82% of fraud, and 70% of its alerts are real. At 0.3 it catches 98%, but only 24% of alerts are real, so the review queue more than triples (about 203 alerts instead of 59). Accuracy barely distinguishes this model (0.973) from one that does nothing (0.95). ROC-AUC of 0.986 looks excellent while PR-AUC of 0.813 is the more honest figure, because negatives outnumber positives 19 to 1.
+
+**Multi-class averaging.** Compute the metric per class, then combine.
+
+| Average | How | Effect |
+| --- | --- | --- |
+| Macro | Plain mean over classes | Every class counts equally; rare classes matter |
+| Weighted | Mean weighted by class size | Reflects the data's mix |
+| Micro | Pool all TP, FP, FN first | Dominated by large classes; equals accuracy for single-label problems |
+
+**Regression metrics.**
+
+| Metric | Formula | Notes |
+| --- | --- | --- |
+| MAE | Mean absolute error | Same units as the target; robust to outliers |
+| MSE | Mean of (y − ŷ)² | Punishes large errors; the usual training loss |
+| RMSE | √MSE | MSE back in the target's units |
+| R² | 1 − SS_residual / SS_total | Share of variance explained; 1 is perfect, 0 is no better than predicting the mean |
+| MAPE | Mean absolute error as a share of y | Percentage error; breaks when y is near zero |
+
+```python
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+y_true = np.array([100, 150, 200, 250, 300.0])
+y_pred = np.array([110, 140, 210, 230, 330.0])
+print(mean_absolute_error(y_true, y_pred))                    # 16.0
+print(round(mean_squared_error(y_true, y_pred) ** 0.5, 2))    # 17.89  RMSE
+print(round(r2_score(y_true, y_pred), 3))                     # 0.936
+```
+
+**Ranking and retrieval metrics.** Used for search, recommendation and the retrieval half of RAG.
+
+| Metric | Meaning |
+| --- | --- |
+| Precision@k | Share of the top k results that are relevant |
+| Recall@k | Share of all relevant items that appear in the top k |
+| MRR | Mean of 1 / rank of the first relevant result |
+| nDCG@k | Rewards relevant results more the higher they rank; 1 is the ideal order |
+
+For a ranking `[d7, d2, d9, d4, d1]` with relevant set `{d2, d4, d8}`: precision@5 = 0.4, recall@5 = 0.667, reciprocal rank = 0.5, nDCG@5 = 0.498 (computed).
+
+**Calibration.** A model is calibrated if, among predictions of 0.8, about 80% are positive. Check with a reliability plot or the Brier score (mean squared error of the probabilities). Fix with Platt scaling, isotonic regression or temperature scaling. Calibration matters whenever the probability itself is used, as in expected-loss calculations.
+
+**Evaluation protocol.** The metric is only as good as the split it is computed on.
+
+- Train, validation and test sets: fit on the first, choose thresholds and hyperparameters on the second, report once on the third.
+- K-fold cross-validation when data is scarce; stratify so each fold keeps the class ratio.
+- Time-ordered data must be split by time. A random split leaks the future into training.
+- Report a confidence interval, for example by bootstrap, when comparing two models that are close.
+
+**Failure modes.**
+
+- Optimising a proxy. A model tuned for AUC can still be useless at the one threshold you will operate at. Evaluate at the operating point.
+- Leakage: a feature that encodes the label, or duplicates across the split, gives metrics that collapse in production.
+- Shifted base rate: precision depends on how common positives are, so a figure measured at 5% prevalence does not hold at 0.5%. Recall and FPR do not have this dependence.
+- Aggregate metrics hide subgroup failures. Slice by segment, such as region, product or customer type, before signing off.
+
+Metrics specific to language models, such as perplexity, BLEU, ROUGE and faithfulness, are in Part 3 under LLM evaluation metrics.

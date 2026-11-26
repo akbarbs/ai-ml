@@ -1,0 +1,1530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6a · LangChain reference · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+<a class="page on" href="langchain-reference.html">6a · LangChain reference</a>
+<div class="toc">
+<ul>
+<li><a href="#packages-and-install">Packages and install</a></li>
+<li><a href="#models">Models</a></li>
+<li><a href="#messages-and-content-blocks">Messages and content blocks</a></li>
+<li><a href="#tools">Tools</a></li>
+<li><a href="#agents">Agents</a></li>
+<li><a href="#middleware">Middleware</a></li>
+<li><a href="#structured-output">Structured output</a></li>
+<li><a href="#memory">Memory</a></li>
+<li><a href="#streaming-and-human-in-the-loop">Streaming and human-in-the-loop</a></li>
+<li><a href="#retrieval-components">Retrieval components</a></li>
+<li><a href="#mcp-multi-agent-testing-and-tracing">MCP, multi-agent, testing and tracing</a></li>
+<li><a href="#legacy-map">Legacy map</a></li>
+</ul>
+</div>
+
+<a class="page" href="production-patterns.html">7 · Production patterns</a>
+</nav>
+<main>
+<h1 id="langchain-reference">LangChain reference</h1>
+<p>The working API surface of LangChain 1.x for Python: one section per component, each with its imports, signature and a minimal example.</p>
+<h2 id="packages-and-install">Packages and install</h2>
+<p>LangChain 1.x is a small core package plus one package per provider; install <code>langchain</code> and the extra for each provider you call.</p>
+<p>Scope of this page: the Python API surface a working engineer touches, taken from the <a href="https://docs.langchain.com/oss/python/langchain/overview">LangChain documentation</a> in November 2026. It is not a copy of the generated API reference, which lists every class and lives at <a href="https://reference.langchain.com/python">reference.langchain.com</a>. Model names in examples are placeholders; use your provider's current ones. None of the examples on this page were run.</p>
+<div class="codehilite"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>langchain<span class="w">                  </span><span class="c1"># requires Python 3.10+</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"langchain[anthropic]"</span><span class="w">     </span><span class="c1"># or [openai], etc.: pulls the provider package</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"langchain[mcp]"</span><span class="w">           </span><span class="c1"># MCP support</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Holds</th>
+<th>Import root</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>langchain</code></td>
+<td>Agents, middleware, model and tool entry points</td>
+<td><code>langchain.agents</code>, <code>langchain.chat_models</code>, <code>langchain.tools</code>, <code>langchain.messages</code></td>
+</tr>
+<tr>
+<td><code>langchain-core</code></td>
+<td>Base interfaces: messages, documents, vector store base, callbacks, exceptions</td>
+<td><code>langchain_core.*</code></td>
+</tr>
+<tr>
+<td>Provider packages</td>
+<td>One per vendor: <code>langchain-openai</code>, <code>langchain-anthropic</code>, <code>langchain-google-genai</code>, <code>langchain-aws</code>, <code>langchain-huggingface</code></td>
+<td><code>langchain_openai</code>, <code>langchain_anthropic</code>, ...</td>
+</tr>
+<tr>
+<td><code>langchain-text-splitters</code></td>
+<td>Chunking</td>
+<td><code>langchain_text_splitters</code></td>
+</tr>
+<tr>
+<td><code>langchain-community</code></td>
+<td>Third-party integrations without their own package</td>
+<td><code>langchain_community.*</code></td>
+</tr>
+<tr>
+<td><code>langchain-classic</code></td>
+<td>Pre-1.0 chains, retrievers, hub; security fixes only until December 2026</td>
+<td><code>langchain_classic.*</code></td>
+</tr>
+<tr>
+<td><code>langgraph</code></td>
+<td>The runtime under <code>create_agent</code>: checkpointers, stores, <code>Command</code>, interrupts</td>
+<td><code>langgraph.*</code></td>
+</tr>
+<tr>
+<td><code>langsmith</code></td>
+<td>Tracing and evaluation client</td>
+<td><code>langsmith</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Layering.</strong> <code>create_agent</code> (LangChain) runs on a LangGraph graph. Persistence, streaming and interrupts are LangGraph features that LangChain exposes, which is why several imports below start with <code>langgraph</code>.</p>
+<p><strong>Check versions.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">langchain_core</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">langchain_core</span><span class="o">.</span><span class="n">__version__</span><span class="p">)</span>
+</code></pre></div>
+
+<p>Several features below state a minimum version. When one is missing at import time, upgrade <code>langchain</code> and <code>langchain-core</code> together.</p>
+<h2 id="models">Models</h2>
+<p>Every chat model, whatever the provider, exposes the same methods; <code>init_chat_model</code> builds one from a <code>"provider:model"</code> string.</p>
+<p><strong>Initialise.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.chat_models</span><span class="w"> </span><span class="kn">import</span> <span class="n">init_chat_model</span>
+
+<span class="n">model</span> <span class="o">=</span> <span class="n">init_chat_model</span><span class="p">(</span>
+    <span class="s2">"anthropic:claude-sonnet-4-6"</span><span class="p">,</span>   <span class="c1"># or model="...", model_provider="..."</span>
+    <span class="n">temperature</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">max_tokens</span><span class="o">=</span><span class="mi">1024</span><span class="p">,</span>
+    <span class="n">timeout</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span>                      <span class="c1"># seconds</span>
+    <span class="n">max_retries</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>Provider classes work the same way when you need provider-only options: <code>ChatOpenAI</code>, <code>ChatAnthropic</code>, <code>ChatGoogleGenerativeAI</code>, <code>ChatBedrock</code>, <code>ChatHuggingFace</code>, <code>ChatOllama</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>model</code>, <code>model_provider</code></td>
+<td>Which model; provider can be in the string prefix</td>
+</tr>
+<tr>
+<td><code>api_key</code></td>
+<td>Defaults to the provider's environment variable</td>
+</tr>
+<tr>
+<td><code>temperature</code></td>
+<td>Randomness</td>
+</tr>
+<tr>
+<td><code>max_tokens</code></td>
+<td>Cap on response length</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>Seconds before the request is cancelled</td>
+</tr>
+<tr>
+<td><code>max_retries</code></td>
+<td>Retries with exponential backoff on network errors, 429 and 5xx; not on 401 or 404. Defaults differ per integration</td>
+</tr>
+<tr>
+<td><code>base_url</code></td>
+<td>For OpenAI-compatible endpoints and gateways</td>
+</tr>
+<tr>
+<td><code>rate_limiter</code></td>
+<td>A client-side limiter (below)</td>
+</tr>
+<tr>
+<td><code>reasoning_effort</code></td>
+<td>Standard reasoning control on supporting models</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Call.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Input</th>
+<th>Returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>invoke(input)</code></td>
+<td>A string, a list of message dicts, or message objects</td>
+<td>One <code>AIMessage</code></td>
+</tr>
+<tr>
+<td><code>stream(input)</code></td>
+<td>Same</td>
+<td>Iterator of <code>AIMessageChunk</code>; chunks add with <code>+</code></td>
+</tr>
+<tr>
+<td><code>batch(inputs)</code></td>
+<td>A list of inputs</td>
+<td>List of responses, in input order</td>
+</tr>
+<tr>
+<td><code>batch_as_completed(inputs)</code></td>
+<td>A list of inputs</td>
+<td><code>(index, response)</code> pairs as they finish</td>
+</tr>
+<tr>
+<td><code>ainvoke</code>, <code>astream</code>, <code>abatch</code></td>
+<td>Async forms</td>
+<td>Same shapes</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="n">reply</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="s2">"Why do parrots talk?"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">reply</span><span class="o">.</span><span class="n">text</span><span class="p">,</span> <span class="n">reply</span><span class="o">.</span><span class="n">usage_metadata</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span><span class="s2">"Explain SEPA in two lines."</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">chunk</span><span class="o">.</span><span class="n">text</span><span class="p">,</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+
+<span class="n">answers</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">batch</span><span class="p">([</span><span class="s2">"q1"</span><span class="p">,</span> <span class="s2">"q2"</span><span class="p">,</span> <span class="s2">"q3"</span><span class="p">],</span> <span class="n">config</span><span class="o">=</span><span class="p">{</span><span class="s2">"max_concurrency"</span><span class="p">:</span> <span class="mi">5</span><span class="p">})</span>
+</code></pre></div>
+
+<p><strong>Tool calling without an agent.</strong> <code>bind_tools</code> lets the model request calls; you execute them and send back <code>ToolMessage</code> results yourself.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_rate</span><span class="p">(</span><span class="n">base</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">quote</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return the exchange rate between two ISO currency codes."""</span>
+    <span class="k">return</span> <span class="s2">"83.4"</span>
+
+<span class="n">bound</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">bind_tools</span><span class="p">([</span><span class="n">get_rate</span><span class="p">],</span> <span class="n">tool_choice</span><span class="o">=</span><span class="s2">"any"</span><span class="p">,</span> <span class="n">parallel_tool_calls</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="n">reply</span> <span class="o">=</span> <span class="n">bound</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="s2">"USD to INR?"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">reply</span><span class="o">.</span><span class="n">tool_calls</span><span class="p">)</span>        <span class="c1"># [{"name": "get_rate", "args": {...}, "id": "..."}]</span>
+</code></pre></div>
+
+<p><code>tool_choice="any"</code> forces some tool; a tool name forces that tool. Server-side tools run by the provider are bound as dicts, for example <code>model.bind_tools([{"type": "web_search"}])</code>.</p>
+<p><strong>Structured output on a bare model.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Dispute</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+    <span class="n">category</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>
+
+<span class="n">structured</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">with_structured_output</span><span class="p">(</span><span class="n">Dispute</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"json_schema"</span><span class="p">,</span> <span class="n">include_raw</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="n">structured</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="s2">"I was charged 49.99 twice."</span><span class="p">)</span>     <span class="c1"># -&gt; Dispute(...)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>method</code></th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"json_schema"</code></td>
+<td>Provider-native structured output</td>
+</tr>
+<tr>
+<td><code>"function_calling"</code></td>
+<td>A forced tool call matching the schema</td>
+</tr>
+<tr>
+<td><code>"json_mode"</code></td>
+<td>Valid JSON only; describe the schema in the prompt</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>include_raw=True</code> returns a dict with <code>raw</code>, <code>parsed</code> and <code>parsing_error</code>.</p>
+<p><strong>Other features.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rate limiting</td>
+<td><code>from langchain.rate_limiters import InMemoryRateLimiter</code>; <code>InMemoryRateLimiter(requests_per_second=..., check_every_n_seconds=..., max_bucket_size=...)</code>. Limits request count, within one process</td>
+</tr>
+<tr>
+<td>Token usage</td>
+<td><code>AIMessage.usage_metadata</code>, or <code>get_usage_metadata_callback()</code> from <code>langchain_core.callbacks</code> as a context manager</td>
+</tr>
+<tr>
+<td>Runtime-configurable model</td>
+<td><code>init_chat_model(temperature=0)</code> with no model, then <code>config={"configurable": {"model": "..."}}</code> per call</td>
+</tr>
+<tr>
+<td>Reasoning</td>
+<td><code>reasoning_effort="high"</code>; reasoning arrives as <code>reasoning</code> content blocks</td>
+</tr>
+<tr>
+<td>Prompt caching</td>
+<td>Automatic on some providers; explicit keys or the provider caching middleware on others</td>
+</tr>
+<tr>
+<td>Model profile</td>
+<td><code>model.profile</code>, a dict of capabilities such as <code>max_input_tokens</code> and <code>tool_calling</code> (beta)</td>
+</tr>
+<tr>
+<td>Log probabilities</td>
+<td><code>.bind(logprobs=True)</code>, read from <code>response_metadata</code></td>
+</tr>
+<tr>
+<td>Local models</td>
+<td><code>ChatOllama</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Exceptions.</strong> <code>langchain_core.exceptions</code> has typed errors such as <code>ModelRateLimitError</code>, <code>ModelTimeoutError</code>, <code>ModelAuthenticationError</code> and <code>ContextOverflowError</code>, each with an <code>is_retryable</code> flag.</p>
+<h2 id="messages-and-content-blocks">Messages and content blocks</h2>
+<p>A conversation is a list of typed messages, and each message's content can be read as a list of standard blocks that look the same for every provider.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">SystemMessage</span><span class="p">,</span> <span class="n">HumanMessage</span><span class="p">,</span> <span class="n">AIMessage</span><span class="p">,</span> <span class="n">ToolMessage</span>
+
+<span class="n">messages</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">SystemMessage</span><span class="p">(</span><span class="s2">"You are a payments support assistant."</span><span class="p">),</span>
+    <span class="n">HumanMessage</span><span class="p">(</span><span class="s2">"Why was my card declined?"</span><span class="p">),</span>
+<span class="p">]</span>
+<span class="n">reply</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">messages</span><span class="p">)</span>                      <span class="c1"># AIMessage</span>
+
+<span class="c1"># the dict form is equivalent</span>
+<span class="n">model</span><span class="o">.</span><span class="n">invoke</span><span class="p">([{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Why was my card declined?"</span><span class="p">}])</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Class</th>
+<th>Role</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SystemMessage</code></td>
+<td>system</td>
+<td>Standing instructions</td>
+</tr>
+<tr>
+<td><code>HumanMessage</code></td>
+<td>user</td>
+<td>May carry images, files, audio</td>
+</tr>
+<tr>
+<td><code>AIMessage</code></td>
+<td>assistant</td>
+<td>Text, tool calls, metadata</td>
+</tr>
+<tr>
+<td><code>ToolMessage</code></td>
+<td>tool</td>
+<td>One tool's result; needs <code>tool_call_id</code></td>
+</tr>
+<tr>
+<td><code>AIMessageChunk</code></td>
+<td>assistant</td>
+<td>A streamed fragment</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>On</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>content</code></td>
+<td>all</td>
+<td>A string, or a list of blocks</td>
+</tr>
+<tr>
+<td><code>content_blocks</code></td>
+<td>all</td>
+<td>The standardised, typed view of <code>content</code></td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>all</td>
+<td>Plain text of the message</td>
+</tr>
+<tr>
+<td><code>tool_calls</code></td>
+<td><code>AIMessage</code></td>
+<td>List of <code>{name, args, id}</code>; empty if none</td>
+</tr>
+<tr>
+<td><code>usage_metadata</code></td>
+<td><code>AIMessage</code></td>
+<td><code>input_tokens</code>, <code>output_tokens</code>, <code>total_tokens</code></td>
+</tr>
+<tr>
+<td><code>response_metadata</code></td>
+<td><code>AIMessage</code></td>
+<td>Provider data, including the finish reason</td>
+</tr>
+<tr>
+<td><code>id</code>, <code>name</code></td>
+<td>all</td>
+<td>Identifier; optional sender name</td>
+</tr>
+<tr>
+<td><code>tool_call_id</code></td>
+<td><code>ToolMessage</code></td>
+<td>Must match the id of the call it answers</td>
+</tr>
+<tr>
+<td><code>artifact</code></td>
+<td><code>ToolMessage</code></td>
+<td>Data for your application that is not sent to the model</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Standard content blocks.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Types</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core</td>
+<td><code>text</code>, <code>reasoning</code>, <code>refusal</code></td>
+</tr>
+<tr>
+<td>Multimodal</td>
+<td><code>image</code>, <code>audio</code>, <code>video</code>, <code>file</code>, <code>text-plain</code>; each takes <code>url</code>, or <code>base64</code> with <code>mime_type</code>, or a file id</td>
+</tr>
+<tr>
+<td>Tool calling</td>
+<td><code>tool_call</code>, <code>tool_call_chunk</code>, <code>invalid_tool_call</code></td>
+</tr>
+<tr>
+<td>Server-side tools</td>
+<td><code>server_tool_call</code>, <code>server_tool_call_chunk</code>, <code>server_tool_result</code></td>
+</tr>
+<tr>
+<td>Escape hatch</td>
+<td><code>non_standard</code> for provider-specific data</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Multimodal input.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="n">message</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span>
+    <span class="s2">"content"</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"text"</span><span class="p">,</span> <span class="s2">"text"</span><span class="p">:</span> <span class="s2">"What does this statement show?"</span><span class="p">},</span>
+        <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"image"</span><span class="p">,</span> <span class="s2">"url"</span><span class="p">:</span> <span class="s2">"https://example.com/statement.png"</span><span class="p">},</span>
+    <span class="p">],</span>
+<span class="p">}</span>
+<span class="n">model</span><span class="o">.</span><span class="n">invoke</span><span class="p">([</span><span class="n">message</span><span class="p">])</span>
+</code></pre></div>
+
+<p><strong>Finish reasons</strong> are normalised to <code>stop</code>, <code>length</code>, <code>context_exceeded</code>, <code>tool_call</code>, <code>content_filter</code>, <code>refusal</code>, <code>error</code> or <code>other</code> where the integration supports it.</p>
+<p><strong>Serialising.</strong> <code>dumpd(message)</code> and <code>load(data)</code> from <code>langchain_core.load</code>. Never <code>load</code> untrusted data: it instantiates objects.</p>
+<h2 id="tools">Tools</h2>
+<p>A tool is a typed Python function; the type hints become its input schema and the docstring becomes the description the model reads.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span><span class="p">,</span> <span class="n">Field</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_transaction</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return status and amount for a transaction id."""</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="n">txn_id</span><span class="p">,</span> <span class="s2">"status"</span><span class="p">:</span> <span class="s2">"settled"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mf">249.0</span><span class="p">}</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">RefundInput</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+    <span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">"Transaction to refund"</span><span class="p">)</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">"Amount in the transaction currency"</span><span class="p">)</span>
+
+<span class="nd">@tool</span><span class="p">(</span><span class="s2">"issue_refund"</span><span class="p">,</span> <span class="n">description</span><span class="o">=</span><span class="s2">"Refund part or all of a transaction."</span><span class="p">,</span> <span class="n">args_schema</span><span class="o">=</span><span class="n">RefundInput</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">issue_refund</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"refunded </span><span class="si">{</span><span class="n">amount</span><span class="si">}</span><span class="s2"> on </span><span class="si">{</span><span class="n">txn_id</span><span class="si">}</span><span class="s2">"</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>@tool</code> option</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>First positional string</td>
+<td>Tool name; default is the function name</td>
+</tr>
+<tr>
+<td><code>description</code></td>
+<td>Overrides the docstring</td>
+</tr>
+<tr>
+<td><code>args_schema</code></td>
+<td>A Pydantic model or a JSON Schema dict</td>
+</tr>
+<tr>
+<td><code>return_direct=True</code></td>
+<td>Ends the agent loop after the tool runs, if every call in that step is <code>return_direct</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Type hints are required. <code>config</code> and <code>runtime</code> are reserved argument names.</p>
+<p><strong>Return types.</strong> A string becomes a <code>ToolMessage</code>. A dict or object is serialised. A list of content blocks returns multimodal results. A <code>Command</code> updates agent state.</p>
+<p><strong>ToolRuntime.</strong> Declare a <code>runtime: ToolRuntime</code> parameter to reach the agent's state and services. It is hidden from the model.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Gives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>runtime.state</code></td>
+<td>Short-term state, such as <code>runtime.state["messages"]</code></td>
+</tr>
+<tr>
+<td><code>runtime.context</code></td>
+<td>Immutable per-run data passed as <code>context=</code></td>
+</tr>
+<tr>
+<td><code>runtime.store</code></td>
+<td>The long-term store</td>
+</tr>
+<tr>
+<td><code>runtime.stream_writer</code></td>
+<td>Emit custom streaming updates</td>
+</tr>
+<tr>
+<td><code>runtime.config</code></td>
+<td>The <code>RunnableConfig</code>: callbacks, tags, metadata</td>
+</tr>
+<tr>
+<td><code>runtime.tool_call_id</code></td>
+<td>Id of the current call</td>
+</tr>
+<tr>
+<td><code>runtime.execution_info</code></td>
+<td>Thread id, run id, attempt number (recent versions)</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span><span class="p">,</span> <span class="n">ToolRuntime</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolMessage</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Command</span>
+
+<span class="nd">@dataclass</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Context</span><span class="p">:</span>
+    <span class="n">user_id</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">my_limits</span><span class="p">(</span><span class="n">runtime</span><span class="p">:</span> <span class="n">ToolRuntime</span><span class="p">[</span><span class="n">Context</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return the caller's transfer limits."""</span>
+    <span class="n">item</span> <span class="o">=</span> <span class="n">runtime</span><span class="o">.</span><span class="n">store</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="s2">"limits"</span><span class="p">,),</span> <span class="n">runtime</span><span class="o">.</span><span class="n">context</span><span class="o">.</span><span class="n">user_id</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">str</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="p">)</span> <span class="k">if</span> <span class="n">item</span> <span class="k">else</span> <span class="s2">"no limits on file"</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">set_language</span><span class="p">(</span><span class="n">lang</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">ToolRuntime</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Command</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Record the user's preferred language."""</span>
+    <span class="k">return</span> <span class="n">Command</span><span class="p">(</span><span class="n">update</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"language"</span><span class="p">:</span> <span class="n">lang</span><span class="p">,</span>
+        <span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="n">ToolMessage</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Language set to </span><span class="si">{</span><span class="n">lang</span><span class="si">}</span><span class="s2">."</span><span class="p">,</span> <span class="n">tool_call_id</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">tool_call_id</span><span class="p">)],</span>
+    <span class="p">})</span>
+</code></pre></div>
+
+<p>A <code>Command</code> that updates state must include a <code>ToolMessage</code> with the matching <code>tool_call_id</code>.</p>
+<p><strong>Errors.</strong> Add <code>ToolErrorMiddleware</code> or <code>ToolRetryMiddleware</code>, or write a <code>@wrap_tool_call</code> handler that catches the exception and returns a <code>ToolMessage</code> describing it (see Middleware).</p>
+<p><strong>Other tool kinds.</strong></p>
+<ul>
+<li>Server-side tools: run by the provider, such as web search or code execution; enabled per integration.</li>
+<li>Headless tools: schema only on the server; the graph interrupts and the client executes.</li>
+<li>MCP tools: discovered from an MCP server (see MCP below).</li>
+<li><code>ToolNode</code>: the LangGraph node that executes tool calls, for hand-built graphs.</li>
+</ul>
+<h2 id="agents">Agents</h2>
+<p><code>create_agent</code> returns a compiled LangGraph graph that runs the model-and-tools loop until the model stops calling tools.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span><span class="p">,</span> <span class="n">AgentState</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="nd">@dataclass</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Context</span><span class="p">:</span>
+    <span class="n">user_id</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">State</span><span class="p">(</span><span class="n">AgentState</span><span class="p">):</span>          <span class="c1"># AgentState has one built-in field: messages</span>
+    <span class="n">language</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span>
+    <span class="n">model</span><span class="o">=</span><span class="s2">"anthropic:claude-sonnet-4-6"</span><span class="p">,</span>
+    <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_transaction</span><span class="p">,</span> <span class="n">issue_refund</span><span class="p">],</span>
+    <span class="n">system_prompt</span><span class="o">=</span><span class="s2">"You are a payments support assistant."</span><span class="p">,</span>
+    <span class="n">middleware</span><span class="o">=</span><span class="p">[],</span>
+    <span class="n">response_format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">state_schema</span><span class="o">=</span><span class="n">State</span><span class="p">,</span>
+    <span class="n">context_schema</span><span class="o">=</span><span class="n">Context</span><span class="p">,</span>
+    <span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">(),</span>
+    <span class="n">store</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">"support_agent"</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>model</code></td>
+<td>A <code>"provider:model"</code> string or a model instance</td>
+</tr>
+<tr>
+<td><code>tools</code></td>
+<td>Functions, <code>@tool</code> objects, or provider tool dicts</td>
+</tr>
+<tr>
+<td><code>system_prompt</code></td>
+<td>A string or <code>SystemMessage</code>; use <code>@dynamic_prompt</code> middleware for a per-request prompt</td>
+</tr>
+<tr>
+<td><code>middleware</code></td>
+<td>Ordered list of hooks around the loop</td>
+</tr>
+<tr>
+<td><code>response_format</code></td>
+<td>A schema for the final answer (see Structured output)</td>
+</tr>
+<tr>
+<td><code>state_schema</code></td>
+<td>Subclass of <code>AgentState</code> adding fields</td>
+</tr>
+<tr>
+<td><code>context_schema</code></td>
+<td>Dataclass of immutable per-run data</td>
+</tr>
+<tr>
+<td><code>checkpointer</code></td>
+<td>Saves state per thread; required for memory and interrupts</td>
+</tr>
+<tr>
+<td><code>store</code></td>
+<td>Long-term memory across threads</td>
+</tr>
+<tr>
+<td><code>name</code></td>
+<td>Identifies the agent in traces and when used as a subgraph</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Invoke.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="n">config</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-42"</span><span class="p">}}</span>
+
+<span class="n">result</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span>
+    <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Refund 20 on T-88213"</span><span class="p">}],</span> <span class="s2">"language"</span><span class="p">:</span> <span class="s2">"en"</span><span class="p">},</span>
+    <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span>
+    <span class="n">context</span><span class="o">=</span><span class="n">Context</span><span class="p">(</span><span class="n">user_id</span><span class="o">=</span><span class="s2">"u-17"</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">][</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">text</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Result key</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>messages</code></td>
+<td>Full history of the thread</td>
+</tr>
+<tr>
+<td><code>structured_response</code></td>
+<td>The validated object, when <code>response_format</code> is set</td>
+</tr>
+<tr>
+<td>Custom keys</td>
+<td>Your <code>state_schema</code> fields</td>
+</tr>
+</tbody>
+</table></div>
+<p>Reuse the same <code>thread_id</code> to continue a conversation. <code>ainvoke</code>, <code>stream</code> and <code>astream</code> take the same arguments.</p>
+<p><strong>Bounding the loop.</strong> Add <code>ModelCallLimitMiddleware(run_limit=...)</code> and <code>ToolCallLimitMiddleware(...)</code>. As a LangGraph graph the agent also honours <code>config={"recursion_limit": n}</code>; that key comes from LangGraph and was not on the agents page read for this reference.</p>
+<p><strong>Dynamic behaviour</strong> is done in middleware, not in <code>create_agent</code> arguments: choose a model per request with <code>@wrap_model_call</code>, filter tools with <code>request.override(tools=...)</code>, build the prompt with <code>@dynamic_prompt</code>.</p>
+<h2 id="middleware">Middleware</h2>
+<p>Middleware is how every cross-cutting behaviour is added to an agent: hooks run before and after the model, and wrap model and tool calls.</p>
+<p><strong>Built-in middleware.</strong> From <code>langchain.agents.middleware</code> unless noted, per the <a href="https://docs.langchain.com/oss/python/langchain/middleware/built-in">prebuilt middleware page</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Class</th>
+<th>Does</th>
+<th>Main parameters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SummarizationMiddleware</code></td>
+<td>Summarises older history near a token limit</td>
+<td><code>model</code>, <code>trigger</code>, <code>keep</code></td>
+</tr>
+<tr>
+<td><code>ContextEditingMiddleware</code></td>
+<td>Clears old tool outputs as context grows</td>
+<td><code>edits</code> (such as <code>ClearToolUsesEdit</code>)</td>
+</tr>
+<tr>
+<td><code>HumanInTheLoopMiddleware</code></td>
+<td>Pauses chosen tool calls for approval</td>
+<td><code>interrupt_on</code>, <code>interrupt_mode</code></td>
+</tr>
+<tr>
+<td><code>PIIMiddleware</code></td>
+<td>Detects and redacts, masks, hashes or blocks PII</td>
+<td><code>pii_type</code>, <code>strategy</code>, <code>detector</code>, <code>apply_to_input</code>, <code>apply_to_output</code>, <code>apply_to_tool_results</code></td>
+</tr>
+<tr>
+<td><code>ModelCallLimitMiddleware</code></td>
+<td>Caps model calls</td>
+<td><code>thread_limit</code>, <code>run_limit</code>, <code>exit_behavior</code></td>
+</tr>
+<tr>
+<td><code>ToolCallLimitMiddleware</code></td>
+<td>Caps tool calls, overall or per tool</td>
+<td><code>tool_name</code>, <code>thread_limit</code>, <code>run_limit</code>, <code>exit_behavior</code></td>
+</tr>
+<tr>
+<td><code>ModelRetryMiddleware</code></td>
+<td>Retries failed model calls with backoff</td>
+<td><code>max_retries</code>, <code>retry_on</code>, <code>backoff_factor</code>, <code>initial_delay</code>, <code>max_delay</code>, <code>jitter</code></td>
+</tr>
+<tr>
+<td><code>ToolRetryMiddleware</code></td>
+<td>Retries failed tool calls with backoff</td>
+<td><code>max_retries</code>, <code>tools</code>, <code>retry_on</code>, <code>on_failure</code></td>
+</tr>
+<tr>
+<td><code>ToolErrorMiddleware</code></td>
+<td>Turns tool exceptions into error <code>ToolMessage</code>s</td>
+<td><code>on_error</code>, <code>tools</code></td>
+</tr>
+<tr>
+<td><code>ModelFallbackMiddleware</code></td>
+<td>Falls back to other models on failure</td>
+<td><code>first_model</code>, further models</td>
+</tr>
+<tr>
+<td><code>LLMToolSelectorMiddleware</code></td>
+<td>A small model picks relevant tools first</td>
+<td><code>model</code>, <code>max_tools</code>, <code>always_include</code></td>
+</tr>
+<tr>
+<td><code>ProviderToolSearchMiddleware</code></td>
+<td>Defers tools behind provider tool search</td>
+<td><code>searchable_tools</code></td>
+</tr>
+<tr>
+<td><code>TodoListMiddleware</code></td>
+<td>Adds a <code>write_todos</code> planning tool</td>
+<td><code>system_prompt</code></td>
+</tr>
+<tr>
+<td><code>ShellToolMiddleware</code></td>
+<td>A persistent shell session</td>
+<td><code>workspace_root</code>, <code>execution_policy</code>, <code>redaction_rules</code></td>
+</tr>
+<tr>
+<td><code>FilesystemFileSearchMiddleware</code></td>
+<td>Glob and grep over files</td>
+<td><code>root_path</code>, <code>use_ripgrep</code></td>
+</tr>
+<tr>
+<td><code>LLMToolEmulator</code></td>
+<td>Replaces tool execution with model-written results, for tests</td>
+<td><code>tools</code>, <code>model</code></td>
+</tr>
+<tr>
+<td><code>FilesystemMiddleware</code>, <code>SubAgentMiddleware</code></td>
+<td>File tools; a <code>task</code> tool that spawns subagents</td>
+<td>Imported from the <code>deepagents</code> package</td>
+</tr>
+</tbody>
+</table></div>
+<p>Provider-specific middleware also exists for Anthropic (prompt caching, bash, text editor, memory, file search), AWS Bedrock (prompt caching) and OpenAI (moderation).</p>
+<p><strong>Hooks.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Hook</th>
+<th>Runs</th>
+<th>Style</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>before_agent</code></td>
+<td>Once per invocation, at the start</td>
+<td>Node: returns a state update dict or <code>None</code></td>
+</tr>
+<tr>
+<td><code>before_model</code></td>
+<td>Before each model call</td>
+<td>Node</td>
+</tr>
+<tr>
+<td><code>wrap_model_call(request, handler)</code></td>
+<td>Around each model call</td>
+<td>Wrap: you decide whether and how often to call <code>handler</code></td>
+</tr>
+<tr>
+<td><code>after_model</code></td>
+<td>After each model response</td>
+<td>Node</td>
+</tr>
+<tr>
+<td><code>wrap_tool_call(request, handler)</code></td>
+<td>Around each tool call</td>
+<td>Wrap: returns a <code>ToolMessage</code> or <code>Command</code></td>
+</tr>
+<tr>
+<td><code>after_agent</code></td>
+<td>Once, at the end</td>
+<td>Node</td>
+</tr>
+</tbody>
+</table></div>
+<p>Each has a decorator of the same name, plus <code>@dynamic_prompt</code> for the system prompt.</p>
+<p><strong>Order.</strong> For <code>middleware=[m1, m2, m3]</code>: <code>before_*</code> run m1, m2, m3; <code>wrap_*</code> nest with m1 outermost; <code>after_*</code> run m3, m2, m1.</p>
+<p><strong>Jumping.</strong> A node hook can return a <code>jump_to</code> key with the value <code>"end"</code>, <code>"tools"</code> or <code>"model"</code>, if it declared that target with <code>can_jump_to</code>.</p>
+<p><strong>Example 1: decorators.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">dynamic_prompt</span><span class="p">,</span> <span class="n">wrap_model_call</span><span class="p">,</span> <span class="n">wrap_tool_call</span><span class="p">,</span> <span class="n">ModelRequest</span><span class="p">,</span> <span class="n">ModelResponse</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.chat_models</span><span class="w"> </span><span class="kn">import</span> <span class="n">init_chat_model</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolMessage</span>
+
+<span class="n">small</span> <span class="o">=</span> <span class="n">init_chat_model</span><span class="p">(</span><span class="s2">"anthropic:claude-haiku-4-5"</span><span class="p">)</span>
+<span class="n">large</span> <span class="o">=</span> <span class="n">init_chat_model</span><span class="p">(</span><span class="s2">"anthropic:claude-sonnet-4-6"</span><span class="p">)</span>
+
+<span class="nd">@dynamic_prompt</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">prompt</span><span class="p">(</span><span class="n">request</span><span class="p">:</span> <span class="n">ModelRequest</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"You support user </span><span class="si">{</span><span class="n">request</span><span class="o">.</span><span class="n">runtime</span><span class="o">.</span><span class="n">context</span><span class="o">.</span><span class="n">user_id</span><span class="si">}</span><span class="s2">. Be brief."</span>
+
+<span class="nd">@wrap_model_call</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">route_model</span><span class="p">(</span><span class="n">request</span><span class="p">:</span> <span class="n">ModelRequest</span><span class="p">,</span> <span class="n">handler</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModelResponse</span><span class="p">:</span>
+    <span class="n">model</span> <span class="o">=</span> <span class="n">large</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">request</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">])</span> <span class="o">&gt;</span> <span class="mi">10</span> <span class="k">else</span> <span class="n">small</span>
+    <span class="k">return</span> <span class="n">handler</span><span class="p">(</span><span class="n">request</span><span class="o">.</span><span class="n">override</span><span class="p">(</span><span class="n">model</span><span class="o">=</span><span class="n">model</span><span class="p">))</span>
+
+<span class="nd">@wrap_tool_call</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">tool_errors</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="n">handler</span><span class="p">):</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">handler</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">ToolMessage</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Tool failed: </span><span class="si">{</span><span class="n">exc</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">tool_call_id</span><span class="o">=</span><span class="n">request</span><span class="o">.</span><span class="n">tool_call</span><span class="p">[</span><span class="s2">"id"</span><span class="p">])</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">large</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_transaction</span><span class="p">],</span> <span class="n">context_schema</span><span class="o">=</span><span class="n">Context</span><span class="p">,</span>
+                     <span class="n">middleware</span><span class="o">=</span><span class="p">[</span><span class="n">prompt</span><span class="p">,</span> <span class="n">route_model</span><span class="p">,</span> <span class="n">tool_errors</span><span class="p">])</span>
+</code></pre></div>
+
+<p><strong>Example 2: a class with state.</strong> Adapted from the <a href="https://docs.langchain.com/oss/python/langchain/middleware/custom">custom middleware page</a>.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing_extensions</span><span class="w"> </span><span class="kn">import</span> <span class="n">NotRequired</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">AgentMiddleware</span><span class="p">,</span> <span class="n">AgentState</span><span class="p">,</span> <span class="n">hook_config</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">AIMessage</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">Runtime</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">BudgetState</span><span class="p">(</span><span class="n">AgentState</span><span class="p">):</span>
+    <span class="n">model_calls</span><span class="p">:</span> <span class="n">NotRequired</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Budget</span><span class="p">(</span><span class="n">AgentMiddleware</span><span class="p">[</span><span class="n">BudgetState</span><span class="p">]):</span>
+    <span class="n">state_schema</span> <span class="o">=</span> <span class="n">BudgetState</span>
+
+    <span class="nd">@hook_config</span><span class="p">(</span><span class="n">can_jump_to</span><span class="o">=</span><span class="p">[</span><span class="s2">"end"</span><span class="p">])</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">before_model</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="n">BudgetState</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Runtime</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"model_calls"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">20</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="n">AIMessage</span><span class="p">(</span><span class="s2">"Step limit reached."</span><span class="p">)],</span> <span class="s2">"jump_to"</span><span class="p">:</span> <span class="s2">"end"</span><span class="p">}</span>
+        <span class="k">return</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">after_model</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="n">BudgetState</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Runtime</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">{</span><span class="s2">"model_calls"</span><span class="p">:</span> <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"model_calls"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">}</span>
+</code></pre></div>
+
+<p>A middleware class can also ship its own <code>tools</code> and extend state through <code>state_schema</code>.</p>
+<p><strong>Guardrails as middleware.</strong> Layer them in list order: a deterministic <code>before_agent</code> filter, <code>PIIMiddleware</code> on input and output, <code>HumanInTheLoopMiddleware</code> on sensitive tools, then a model-based <code>after_agent</code> check. PII types built in are <code>email</code>, <code>credit_card</code> (Luhn-checked), <code>ip</code>, <code>mac_address</code> and <code>url</code>; strategies are <code>redact</code>, <code>mask</code>, <code>hash</code> and <code>block</code>.</p>
+<h2 id="structured-output">Structured output</h2>
+<p>Pass a schema as <code>response_format</code> and the agent's final answer arrives validated in <code>result["structured_response"]</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>response_format</code></th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A schema type directly</td>
+<td>Uses the provider's native structured output if the model has it, otherwise a tool call</td>
+</tr>
+<tr>
+<td><code>ToolStrategy(schema, ...)</code></td>
+<td>Always via a tool call; works on any tool-calling model</td>
+</tr>
+<tr>
+<td><code>ProviderStrategy(schema, strict=...)</code></td>
+<td>Always provider-native</td>
+</tr>
+<tr>
+<td><code>None</code></td>
+<td>Free text</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Schema type</th>
+<th>Returned as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pydantic <code>BaseModel</code></td>
+<td>A validated instance</td>
+</tr>
+<tr>
+<td>Dataclass, <code>TypedDict</code></td>
+<td>A dict</td>
+</tr>
+<tr>
+<td>JSON Schema dict</td>
+<td>A dict; must be wrapped in a strategy and have a top-level <code>title</code> and <code>description</code></td>
+</tr>
+<tr>
+<td>Union of schemas</td>
+<td><code>ToolStrategy</code> only; the model picks one</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong><code>ToolStrategy</code> options.</strong> <code>tool_message_content</code> sets the text recorded in history. <code>handle_errors</code> controls retries on validation failure:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>handle_errors</code></th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>True</code> (default)</td>
+<td>Retry on any error with a default message</td>
+</tr>
+<tr>
+<td>A string</td>
+<td>Retry with that fixed message</td>
+</tr>
+<tr>
+<td>An exception type or tuple</td>
+<td>Retry only on those; others raise</td>
+</tr>
+<tr>
+<td>A callable</td>
+<td>Build the retry message from the exception</td>
+</tr>
+<tr>
+<td><code>False</code></td>
+<td>No retry; the error propagates</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span><span class="p">,</span> <span class="n">Field</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.structured_output</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ToolStrategy</span><span class="p">,</span> <span class="n">ProviderStrategy</span><span class="p">,</span>
+    <span class="n">StructuredOutputValidationError</span><span class="p">,</span> <span class="n">MultipleStructuredOutputsError</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Dispute</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""A classified card dispute."""</span>
+    <span class="n">category</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">"fraud, duplicate, merchant_dispute or other"</span><span class="p">)</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">"Disputed amount, if stated"</span><span class="p">)</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span>
+    <span class="s2">"anthropic:claude-sonnet-4-6"</span><span class="p">,</span>
+    <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_transaction</span><span class="p">],</span>
+    <span class="n">response_format</span><span class="o">=</span><span class="n">ToolStrategy</span><span class="p">(</span><span class="n">Dispute</span><span class="p">,</span> <span class="n">handle_errors</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Charged 49.99 twice on T-88213"</span><span class="p">}]})</span>
+<span class="n">result</span><span class="p">[</span><span class="s2">"structured_response"</span><span class="p">]</span>        <span class="c1"># Dispute(category="duplicate", amount=49.99)</span>
+</code></pre></div>
+
+<p>Errors raised when retries are off or exhausted: <code>StructuredOutputValidationError</code> (schema mismatch) and <code>MultipleStructuredOutputsError</code> (the model produced more than one).</p>
+<h2 id="memory">Memory</h2>
+<p>Short-term memory is the thread's state saved by a checkpointer; long-term memory is a separate key-value store shared across threads.</p>
+<p><strong>Short-term: checkpointer plus <code>thread_id</code>.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>          <span class="c1"># tests and development</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.postgres</span><span class="w"> </span><span class="kn">import</span> <span class="n">PostgresSaver</span>        <span class="c1"># production</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="o">...</span><span class="p">],</span> <span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+<span class="n">config</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-42"</span><span class="p">}}</span>
+<span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"My name is Asha."</span><span class="p">}]},</span> <span class="n">config</span><span class="p">)</span>
+<span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"What is my name?"</span><span class="p">}]},</span> <span class="n">config</span><span class="p">)</span>
+</code></pre></div>
+
+<p><code>PostgresSaver</code> needs <code>langgraph-checkpoint-postgres</code> and <code>psycopg[binary]</code>, and one call to <code>checkpointer.setup()</code> to create its tables. Other backends, such as SQLite, are listed in the LangGraph persistence documentation.</p>
+<p><strong>Keeping long conversations inside the window.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Summarise</td>
+<td><code>SummarizationMiddleware(model=..., trigger=("tokens", 4000), keep=("messages", 20))</code></td>
+</tr>
+<tr>
+<td>Trim</td>
+<td>A <code>@before_model</code> hook returning <code>RemoveMessage(id=REMOVE_ALL_MESSAGES)</code> followed by the messages to keep</td>
+</tr>
+<tr>
+<td>Delete</td>
+<td>Return <code>RemoveMessage(id=m.id)</code> for specific messages</td>
+</tr>
+<tr>
+<td>Clear tool output</td>
+<td><code>ContextEditingMiddleware</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>When removing messages keep the history valid: some providers need a leading user message, and every tool call needs its result.</p>
+<p><strong>Long-term: the store.</strong> Items are JSON documents addressed by a namespace tuple and a key.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.store.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemoryStore</span>               <span class="c1"># development</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.store.postgres</span><span class="w"> </span><span class="kn">import</span> <span class="n">PostgresStore</span>             <span class="c1"># production</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.store.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">IndexConfig</span>
+
+<span class="n">store</span> <span class="o">=</span> <span class="n">InMemoryStore</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="n">IndexConfig</span><span class="p">(</span><span class="n">embed</span><span class="o">=</span><span class="n">embeddings</span><span class="p">,</span> <span class="n">dims</span><span class="o">=</span><span class="mi">1536</span><span class="p">))</span>   <span class="c1"># index is optional</span>
+
+<span class="n">store</span><span class="o">.</span><span class="n">put</span><span class="p">((</span><span class="s2">"users"</span><span class="p">,</span> <span class="s2">"u-17"</span><span class="p">),</span> <span class="s2">"prefs"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"language"</span><span class="p">:</span> <span class="s2">"hi"</span><span class="p">,</span> <span class="s2">"tone"</span><span class="p">:</span> <span class="s2">"formal"</span><span class="p">})</span>
+<span class="n">item</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="s2">"users"</span><span class="p">,</span> <span class="s2">"u-17"</span><span class="p">),</span> <span class="s2">"prefs"</span><span class="p">)</span>                  <span class="c1"># item.value</span>
+<span class="n">hits</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">search</span><span class="p">((</span><span class="s2">"users"</span><span class="p">,),</span> <span class="n">query</span><span class="o">=</span><span class="s2">"language preference"</span><span class="p">)</span>   <span class="c1"># semantic; needs an index</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">my_limits</span><span class="p">],</span> <span class="n">store</span><span class="o">=</span><span class="n">store</span><span class="p">,</span> <span class="n">context_schema</span><span class="o">=</span><span class="n">Context</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>store.put(namespace, key, value)</code></td>
+<td>Write a dict</td>
+</tr>
+<tr>
+<td><code>store.get(namespace, key)</code></td>
+<td>Read one item, or <code>None</code></td>
+</tr>
+<tr>
+<td><code>store.search(namespace, filter={...}, query="...")</code></td>
+<td><code>filter</code> matches fields exactly; <code>query</code> ranks by similarity</td>
+</tr>
+</tbody>
+</table></div>
+<p>Tools reach the store through <code>runtime.store</code> and identify the user through <code>runtime.context</code> (see Tools). <code>dims</code> must equal the embedding size.</p>
+<p><strong>Which to use.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Remember this conversation</td>
+<td>Checkpointer</td>
+</tr>
+<tr>
+<td>Resume after a crash or a human approval</td>
+<td>Checkpointer</td>
+</tr>
+<tr>
+<td>Remember a user across conversations</td>
+<td>Store</td>
+</tr>
+<tr>
+<td>Per-request facts such as user id or tenant</td>
+<td><code>context</code>, not memory</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="streaming-and-human-in-the-loop">Streaming and human-in-the-loop</h2>
+<p><code>agent.stream</code> emits progress as the loop runs, and an interrupt pauses the loop for a person and resumes it from the checkpoint.</p>
+<p><strong>Stream modes.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>stream_mode</code></th>
+<th>Yields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"updates"</code></td>
+<td>The state change after each step</td>
+</tr>
+<tr>
+<td><code>"messages"</code></td>
+<td><code>(token, metadata)</code> pairs from every model call; <code>metadata["langgraph_node"]</code> names the node</td>
+</tr>
+<tr>
+<td><code>"custom"</code></td>
+<td>Whatever your code writes with <code>get_stream_writer()</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Pass a list for several at once. With <code>version="v2"</code> each chunk is a dict with <code>type</code>, <code>ns</code> and <code>data</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_stream_writer</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">lookup</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Look up a transaction."""</span>
+    <span class="n">get_stream_writer</span><span class="p">()(</span><span class="sa">f</span><span class="s2">"looking up </span><span class="si">{</span><span class="n">txn_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>       <span class="c1"># appears in the custom stream</span>
+    <span class="k">return</span> <span class="s2">"settled"</span>
+
+<span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">agent</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span>
+    <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Status of T-88213?"</span><span class="p">}]},</span>
+    <span class="n">stream_mode</span><span class="o">=</span><span class="p">[</span><span class="s2">"updates"</span><span class="p">,</span> <span class="s2">"messages"</span><span class="p">,</span> <span class="s2">"custom"</span><span class="p">],</span>
+    <span class="n">version</span><span class="o">=</span><span class="s2">"v2"</span><span class="p">,</span>
+<span class="p">):</span>
+    <span class="k">if</span> <span class="n">chunk</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"messages"</span><span class="p">:</span>
+        <span class="n">token</span><span class="p">,</span> <span class="n">metadata</span> <span class="o">=</span> <span class="n">chunk</span><span class="p">[</span><span class="s2">"data"</span><span class="p">]</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">token</span><span class="o">.</span><span class="n">text</span><span class="p">,</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">chunk</span><span class="p">[</span><span class="s2">"type"</span><span class="p">],</span> <span class="n">chunk</span><span class="p">[</span><span class="s2">"data"</span><span class="p">])</span>
+</code></pre></div>
+
+<p><strong>Event streaming.</strong> A newer typed interface over the same run:</p>
+<div class="codehilite"><pre><span></span><code><span class="n">stream</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">stream_events</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="o">...</span><span class="p">]},</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v3"</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">kind</span><span class="p">,</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">stream</span><span class="o">.</span><span class="n">interleave</span><span class="p">(</span><span class="s2">"messages"</span><span class="p">,</span> <span class="s2">"tool_calls"</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"messages"</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">token</span> <span class="ow">in</span> <span class="n">item</span><span class="o">.</span><span class="n">text</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">token</span><span class="p">,</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">tool_name</span><span class="p">,</span> <span class="n">item</span><span class="o">.</span><span class="n">input</span><span class="p">)</span>
+<span class="n">final_state</span> <span class="o">=</span> <span class="n">stream</span><span class="o">.</span><span class="n">output</span>
+</code></pre></div>
+
+<p>Other points: add <code>subgraphs=True</code> to see tokens from nested agents; partial tool arguments arrive as <code>tool_call_chunks</code>; pass <code>streaming=False</code> (or <code>disable_streaming=True</code>) on a model to keep it out of the stream.</p>
+<p><strong>Human-in-the-loop.</strong> Needs a checkpointer and a <code>thread_id</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">HumanInTheLoopMiddleware</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Command</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span>
+    <span class="n">model</span><span class="p">,</span>
+    <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_transaction</span><span class="p">,</span> <span class="n">issue_refund</span><span class="p">],</span>
+    <span class="n">middleware</span><span class="o">=</span><span class="p">[</span><span class="n">HumanInTheLoopMiddleware</span><span class="p">(</span><span class="n">interrupt_on</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"issue_refund"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"allowed_decisions"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"approve"</span><span class="p">,</span> <span class="s2">"edit"</span><span class="p">,</span> <span class="s2">"reject"</span><span class="p">]},</span>
+        <span class="s2">"get_transaction"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>                      <span class="c1"># never interrupt</span>
+    <span class="p">})],</span>
+    <span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">(),</span>
+<span class="p">)</span>
+<span class="n">config</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-42"</span><span class="p">}}</span>
+
+<span class="n">result</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Refund 20 on T-88213"</span><span class="p">}]},</span>
+                      <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v2"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">interrupts</span><span class="p">)</span>                               <span class="c1"># pending actions and allowed decisions</span>
+
+<span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">Command</span><span class="p">(</span><span class="n">resume</span><span class="o">=</span><span class="p">{</span><span class="s2">"decisions"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"approve"</span><span class="p">}]}),</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v2"</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>interrupt_on</code> value</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>True</code></td>
+<td>Interrupt; all decisions allowed</td>
+</tr>
+<tr>
+<td><code>False</code></td>
+<td>Auto-approve</td>
+</tr>
+<tr>
+<td>A dict</td>
+<td><code>allowed_decisions</code>, optional <code>description</code>, optional <code>when</code> predicate on the call's arguments</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Payload</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Approve</td>
+<td><code>{"type": "approve"}</code></td>
+<td>Runs the call as proposed</td>
+</tr>
+<tr>
+<td>Edit</td>
+<td><code>{"type": "edit", "edited_action": {"name": ..., "args": {...}}}</code></td>
+<td>Runs with new arguments</td>
+</tr>
+<tr>
+<td>Reject</td>
+<td><code>{"type": "reject", "message": ...}</code></td>
+<td>Skips; the message goes back to the model as feedback</td>
+</tr>
+<tr>
+<td>Respond</td>
+<td><code>{"type": "respond", "message": ...}</code></td>
+<td>Skips; the message is returned as a successful tool result</td>
+</tr>
+</tbody>
+</table></div>
+<p>Use reject, not respond, to deny an action with side effects: respond tells the model the tool succeeded. By default one interrupt covers all gated calls in a model turn and decisions are given in order; <code>interrupt_mode="per_call"</code> raises one per call.</p>
+<h2 id="retrieval-components">Retrieval components</h2>
+<p>Five interfaces cover the RAG pipeline of Part 4: document, loader, splitter, embeddings and vector store, with a retriever as the view an agent uses.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Import</th>
+<th>Key methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Document</code></td>
+<td><code>langchain_core.documents</code></td>
+<td>Fields <code>page_content</code>, <code>metadata</code>, <code>id</code></td>
+</tr>
+<tr>
+<td>Loaders</td>
+<td>Per integration, such as <code>langchain_community.document_loaders</code></td>
+<td><code>load()</code>, <code>lazy_load()</code> returning documents</td>
+</tr>
+<tr>
+<td><code>RecursiveCharacterTextSplitter</code></td>
+<td><code>langchain_text_splitters</code></td>
+<td><code>split_documents(docs)</code>, <code>split_text(text)</code></td>
+</tr>
+<tr>
+<td>Embeddings</td>
+<td>Provider package, such as <code>langchain_openai.OpenAIEmbeddings</code></td>
+<td><code>embed_query(text)</code>, <code>embed_documents(texts)</code></td>
+</tr>
+<tr>
+<td><code>InMemoryVectorStore</code></td>
+<td><code>langchain_core.vectorstores</code></td>
+<td><code>add_documents</code>, <code>similarity_search</code>, <code>similarity_search_with_score</code>, <code>as_retriever</code></td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.documents</span><span class="w"> </span><span class="kn">import</span> <span class="n">Document</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.vectorstores</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemoryVectorStore</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_text_splitters</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecursiveCharacterTextSplitter</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAIEmbeddings</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span>
+
+<span class="n">docs</span> <span class="o">=</span> <span class="p">[</span><span class="n">Document</span><span class="p">(</span><span class="n">page_content</span><span class="o">=</span><span class="n">text</span><span class="p">,</span> <span class="n">metadata</span><span class="o">=</span><span class="p">{</span><span class="s2">"source"</span><span class="p">:</span> <span class="s2">"refund-policy.md"</span><span class="p">})]</span>
+
+<span class="n">splitter</span> <span class="o">=</span> <span class="n">RecursiveCharacterTextSplitter</span><span class="p">(</span><span class="n">chunk_size</span><span class="o">=</span><span class="mi">1000</span><span class="p">,</span> <span class="n">chunk_overlap</span><span class="o">=</span><span class="mi">200</span><span class="p">,</span> <span class="n">add_start_index</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">chunks</span> <span class="o">=</span> <span class="n">splitter</span><span class="o">.</span><span class="n">split_documents</span><span class="p">(</span><span class="n">docs</span><span class="p">)</span>
+
+<span class="n">embeddings</span> <span class="o">=</span> <span class="n">OpenAIEmbeddings</span><span class="p">(</span><span class="n">model</span><span class="o">=</span><span class="s2">"text-embedding-3-large"</span><span class="p">)</span>
+<span class="n">store</span> <span class="o">=</span> <span class="n">InMemoryVectorStore</span><span class="p">(</span><span class="n">embeddings</span><span class="p">)</span>
+<span class="n">store</span><span class="o">.</span><span class="n">add_documents</span><span class="p">(</span><span class="n">documents</span><span class="o">=</span><span class="n">chunks</span><span class="p">)</span>
+
+<span class="n">hits</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">similarity_search</span><span class="p">(</span><span class="s2">"How long do refunds take?"</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="n">doc</span><span class="p">,</span> <span class="n">score</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">similarity_search_with_score</span><span class="p">(</span><span class="s2">"refund time"</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+
+<span class="n">retriever</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">as_retriever</span><span class="p">(</span><span class="n">search_type</span><span class="o">=</span><span class="s2">"similarity"</span><span class="p">,</span> <span class="n">search_kwargs</span><span class="o">=</span><span class="p">{</span><span class="s2">"k"</span><span class="p">:</span> <span class="mi">3</span><span class="p">})</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">search_policy</span><span class="p">(</span><span class="n">query</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Search the refund and chargeback policy."""</span>
+    <span class="k">return</span> <span class="s2">"</span><span class="se">\n\n</span><span class="s2">"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">d</span><span class="o">.</span><span class="n">page_content</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">retriever</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">query</span><span class="p">))</span>
+
+<span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">search_policy</span><span class="p">])</span>      <span class="c1"># agentic RAG: retrieval is a tool</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>search_type</code></th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"similarity"</code></td>
+<td>Top-k nearest (default)</td>
+</tr>
+<tr>
+<td><code>"mmr"</code></td>
+<td>Maximal marginal relevance: trades similarity for diversity</td>
+</tr>
+<tr>
+<td><code>"similarity_score_threshold"</code></td>
+<td>Only results above a score</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Notes.</strong></p>
+<ul>
+<li>Score meaning differs by store: for some it is a distance, where lower is closer. Check before applying a threshold.</li>
+<li><code>InMemoryVectorStore</code> is for development. Production stores (pgvector, OpenSearch, Pinecone, Chroma and others) implement the same interface from their own packages; see the <a href="https://docs.langchain.com/oss/python/integrations/vectorstores/index">vector store integrations</a>.</li>
+<li>In 1.x the pre-built retrieval chains and specialised retrievers, such as <code>MultiQueryRetriever</code>, live in <code>langchain-classic</code>. The current pattern is the one above: wrap the retriever as a tool.</li>
+</ul>
+<h2 id="mcp-multi-agent-testing-and-tracing">MCP, multi-agent, testing and tracing</h2>
+<p><strong>MCP.</strong> Since 1.4 LangChain has its own adapter; the older separate package still appears in most examples online.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.agents</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_agent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.mcp</span><span class="w"> </span><span class="kn">import</span> <span class="n">MCPAdapter</span>              <span class="c1"># pip install "langchain[mcp]"; beta, &gt;= 1.4.0</span>
+
+<span class="k">async</span> <span class="k">with</span> <span class="n">MCPAdapter</span><span class="p">(</span><span class="s2">"https://example.com/mcp"</span><span class="p">)</span> <span class="k">as</span> <span class="n">adapter</span><span class="p">:</span>
+    <span class="n">tools</span> <span class="o">=</span> <span class="k">await</span> <span class="n">adapter</span><span class="o">.</span><span class="n">list_tools</span><span class="p">()</span>
+    <span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="s2">"anthropic:claude-sonnet-4-6"</span><span class="p">,</span> <span class="n">tools</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Target passed to <code>MCPAdapter</code></th>
+<th>Transport</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>An <code>http(s)</code> URL string</td>
+<td>Streamable HTTP</td>
+</tr>
+<tr>
+<td>A <code>Path</code> to a script</td>
+<td>stdio subprocess</td>
+</tr>
+<tr>
+<td>An in-process FastMCP server</td>
+<td>No socket or subprocess</td>
+</tr>
+<tr>
+<td>An <code>MCPConfig</code> dict with an <code>mcpServers</code> key</td>
+<td>Several servers at once</td>
+</tr>
+</tbody>
+</table></div>
+<p>The earlier route is <code>MultiServerMCPClient</code> from <code>langchain_mcp_adapters.client</code>, configured with a dict of servers (each with <code>transport</code> and <code>url</code> or <code>command</code>) and <code>await client.get_tools()</code>. A migration guide covers moving from it to <code>MCPAdapter</code>.</p>
+<p><strong>Multi-agent patterns.</strong> Four are documented, plus hand-built LangGraph workflows.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>How it works</th>
+<th>Best when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Subagents</td>
+<td>A main agent calls other agents as tools; each call gets a clean context</td>
+<td>Parallel or separable sub-tasks; teams owning separate agents</td>
+</tr>
+<tr>
+<td>Handoffs</td>
+<td>Agents transfer control to each other through tool calls</td>
+<td>A conversation moves between specialists who talk to the user directly</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td>One agent loads specialised prompts and knowledge on demand</td>
+<td>Many capabilities, one conversation</td>
+</tr>
+<tr>
+<td>Router</td>
+<td>A classification step sends the input to one or more agents and merges results</td>
+<td>Distinct input categories; fan-out across sources</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span>
+
+<span class="n">researcher</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">search_policy</span><span class="p">])</span>
+
+<span class="nd">@tool</span><span class="p">(</span><span class="s2">"research"</span><span class="p">,</span> <span class="n">description</span><span class="o">=</span><span class="s2">"Research a policy question and return findings."</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">call_researcher</span><span class="p">(</span><span class="n">query</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">researcher</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">query</span><span class="p">}]})</span>
+    <span class="k">return</span> <span class="n">result</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">][</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">content</span>         <span class="c1"># the supervisor sees only this</span>
+
+<span class="n">supervisor</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">call_researcher</span><span class="p">,</span> <span class="n">issue_refund</span><span class="p">])</span>
+</code></pre></div>
+
+<p>The subagent must put its findings in its final message, because nothing else is returned.</p>
+<p><strong>Unit testing.</strong> A fake model returns scripted replies, so agent logic runs without network calls.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.language_models.fake_chat_models</span><span class="w"> </span><span class="kn">import</span> <span class="n">GenericFakeChatModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">AIMessage</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_agent_calls_lookup</span><span class="p">():</span>
+    <span class="n">fake</span> <span class="o">=</span> <span class="n">GenericFakeChatModel</span><span class="p">(</span><span class="n">messages</span><span class="o">=</span><span class="nb">iter</span><span class="p">([</span>
+        <span class="n">AIMessage</span><span class="p">(</span><span class="n">content</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">tool_calls</span><span class="o">=</span><span class="p">[{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"get_transaction"</span><span class="p">,</span>
+                                           <span class="s2">"args"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"txn_id"</span><span class="p">:</span> <span class="s2">"T-1"</span><span class="p">},</span> <span class="s2">"id"</span><span class="p">:</span> <span class="s2">"c1"</span><span class="p">}]),</span>
+        <span class="n">AIMessage</span><span class="p">(</span><span class="n">content</span><span class="o">=</span><span class="s2">"It settled."</span><span class="p">),</span>
+    <span class="p">]))</span>
+    <span class="n">agent</span> <span class="o">=</span> <span class="n">create_agent</span><span class="p">(</span><span class="n">fake</span><span class="p">,</span> <span class="n">tools</span><span class="o">=</span><span class="p">[</span><span class="n">get_transaction</span><span class="p">],</span> <span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">agent</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"status of T-1?"</span><span class="p">}]},</span>
+                       <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"t"</span><span class="p">}})</span>
+    <span class="k">assert</span> <span class="n">out</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">][</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">content</span> <span class="o">==</span> <span class="s2">"It settled."</span>
+</code></pre></div>
+
+<p>Mark tests that call real providers with a pytest marker such as <code>@pytest.mark.integration</code> and run them separately. <code>LLMToolEmulator</code> middleware stands in for tools. Trajectory evaluators live in the AgentEvals package.</p>
+<p><strong>Tracing with LangSmith.</strong> Set environment variables; no code change is needed. These names are from recall, not from a page opened for this reference, so confirm them in the <a href="https://docs.langchain.com/oss/python/langchain/observability">observability page</a>.</p>
+<div class="codehilite"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">LANGSMITH_TRACING</span><span class="o">=</span><span class="nb">true</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">LANGSMITH_API_KEY</span><span class="o">=</span>...
+<span class="nb">export</span><span class="w"> </span><span class="nv">LANGSMITH_PROJECT</span><span class="o">=</span>payments-support
+</code></pre></div>
+
+<p>Traces contain prompts, tool arguments and outputs. Apply <code>PIIMiddleware</code> before data reaches the model, and treat the trace store as holding production data.</p>
+<p><strong>Deployment.</strong> An agent is a LangGraph graph, so it deploys wherever LangGraph does: your own service around <code>agent.invoke</code>, or the managed LangSmith deployment, which provisions the checkpointer for you.</p>
+<h2 id="legacy-map">Legacy map</h2>
+<p>Most tutorials predate 1.0; this table translates the names they use.</p>
+<p>The first three rows are from the <a href="https://docs.langchain.com/oss/python/releases/langchain-v1">v1 release notes</a>. The rest are from recall of the pre-1.0 API and should be checked against the migration guide before a large port.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pre-1.0 name</th>
+<th>1.x equivalent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>langgraph.prebuilt.create_react_agent</code></td>
+<td><code>langchain.agents.create_agent</code></td>
+</tr>
+<tr>
+<td>Legacy chains, <code>langchain.retrievers.*</code>, <code>hub</code>, <code>OutputFixingParser</code></td>
+<td>Same names under <code>langchain_classic</code></td>
+</tr>
+<tr>
+<td><code>langchain-community</code> re-exports from <code>langchain</code></td>
+<td>Import from <code>langchain_community</code></td>
+</tr>
+<tr>
+<td><code>initialize_agent</code>, <code>AgentExecutor</code></td>
+<td><code>create_agent</code></td>
+</tr>
+<tr>
+<td><code>LLMChain(prompt=..., llm=...)</code></td>
+<td>Call the model directly, or <code>create_agent</code> with a <code>system_prompt</code></td>
+</tr>
+<tr>
+<td><code>ConversationBufferMemory</code></td>
+<td>A checkpointer plus <code>thread_id</code></td>
+</tr>
+<tr>
+<td><code>ConversationSummaryMemory</code></td>
+<td><code>SummarizationMiddleware</code></td>
+</tr>
+<tr>
+<td><code>RetrievalQA</code>, <code>ConversationalRetrievalChain</code></td>
+<td>A retriever wrapped as a tool on an agent</td>
+</tr>
+<tr>
+<td><code>langchain.schema.HumanMessage</code> and friends</td>
+<td><code>langchain.messages</code></td>
+</tr>
+<tr>
+<td><code>langchain.chat_models.ChatOpenAI</code></td>
+<td><code>langchain_openai.ChatOpenAI</code>, or <code>init_chat_model("openai:...")</code></td>
+</tr>
+<tr>
+<td><code>langchain.text_splitter</code></td>
+<td><code>langchain_text_splitters</code></td>
+</tr>
+<tr>
+<td><code>langchain.embeddings.OpenAIEmbeddings</code></td>
+<td><code>langchain_openai.OpenAIEmbeddings</code></td>
+</tr>
+<tr>
+<td><code>PydanticOutputParser</code> with format instructions</td>
+<td><code>response_format=</code> or <code>with_structured_output</code></td>
+</tr>
+<tr>
+<td><code>StructuredTool.from_function</code></td>
+<td><code>@tool</code> (the class still exists in <code>langchain_core.tools</code>)</td>
+</tr>
+<tr>
+<td>Callbacks for tracing</td>
+<td>LangSmith environment variables; callbacks remain for custom handlers</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>LCEL.</strong> The pipe syntax (<code>prompt | model | parser</code>) and the <code>Runnable</code> interface still exist in <code>langchain-core</code>, and every model, tool and agent is a runnable with <code>invoke</code>, <code>stream</code> and <code>batch</code>. The 1.x documentation no longer leads with it: agents and middleware replace most composed chains, and LangGraph replaces the rest.</p>
+<p><strong>Porting order that works.</strong></p>
+<ol>
+<li>Upgrade packages and fix imports with the table above; install <code>langchain-classic</code> to keep old chains running unchanged.</li>
+<li>Replace agent constructors with <code>create_agent</code>.</li>
+<li>Replace memory classes with a checkpointer.</li>
+<li>Move prompt-side policy (PII, limits, approvals) into middleware.</li>
+<li>Retire <code>langchain-classic</code> usages before its maintenance window ends in December 2026.</li>
+</ol>
+<p><strong>Not covered here.</strong> Frontend and generative-UI helpers, voice agents, the Deep Agents harness, LangGraph's graph API beyond what agents use (see Part 6), and the per-provider integration pages.</p>
+<div class="pager"><span><a href="frameworks.html">← 6 · Frameworks</a></span><span><a href="production-patterns.html">7 · Production patterns →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>
