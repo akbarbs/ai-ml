@@ -198,6 +198,8 @@ Use a database-backed checkpointer (Postgres, for example) in production; the in
 
 **When not to use it.** A linear pipeline with no branches, loops, pauses or need to resume. A few function calls in sequence is clearer.
 
+The full API by component, with run examples and use cases, is on the [LangGraph reference](langgraph-reference.html) page.
+
 ## CrewAI
 
 CrewAI organises multi-agent work as a team: you describe each agent's role and each task's expected output, and the framework runs the hand-offs.

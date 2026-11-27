@@ -19,6 +19,7 @@
 <div class="toc">
 <ul>
 <li><a href="#rag">RAG</a></li>
+<li><a href="#chunking-strategies">Chunking strategies</a></li>
 <li><a href="#multi-vector-and-multimodal-rag">Multi-vector and multimodal RAG</a></li>
 <li><a href="#decision-making-rag-adaptive-corrective-self-reflective-agentic">Decision-making RAG: adaptive, corrective, self-reflective, agentic</a></li>
 <li><a href="#structured-rag">Structured RAG</a></li>
@@ -28,6 +29,7 @@
 <a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
 <a class="page" href="frameworks.html">6 · Frameworks</a>
 <a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="langgraph-reference.html">6b · LangGraph reference</a>
 <a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
@@ -127,6 +129,290 @@
 </ul>
 <p><strong>Evaluation.</strong> Score the two halves separately: retrieval (recall@k, MRR) and generation (faithfulness to context, answer relevance).</p>
 <p><strong>When not to use RAG.</strong> The whole corpus fits in the context window (just include it), the question needs aggregation over all records (use SQL; see Structured RAG), or the task is about style rather than facts (fine-tune).</p>
+<h2 id="chunking-strategies">Chunking strategies</h2>
+<p>Chunking decides what a single retrievable unit is, and it sets an upper limit on RAG quality: if the answer is split across two chunks or buried in an unrelated one, no retriever or model can fix it afterwards.</p>
+<p><strong>Why chunk at all.</strong> Three limits force it. An embedding model has a maximum input length. One vector for a long passage averages many topics and matches none of them well. And whatever is retrieved must fit in the prompt alongside everything else.</p>
+<p><strong>The tension.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Chunk size</th>
+<th>Retrieval</th>
+<th>Generation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Small (a sentence or two)</td>
+<td>Precise: the vector means one thing</td>
+<td>Too little context; pronouns and conditions lose their referents</td>
+</tr>
+<tr>
+<td>Large (a page)</td>
+<td>Blurred: the vector is an average</td>
+<td>Plenty of context, but most of it irrelevant and it costs tokens</td>
+</tr>
+</tbody>
+</table></div>
+<p>Every strategy below is a way of choosing where to cut so that each chunk is one self-contained idea.</p>
+<p><strong>The strategies.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Strategy</th>
+<th>How it cuts</th>
+<th>Strength</th>
+<th>Weakness</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fixed-size</td>
+<td>Every N characters or tokens, with an overlap</td>
+<td>Trivial, predictable size</td>
+<td>Cuts through sentences and tables</td>
+<td>A baseline; uniform text with no structure</td>
+</tr>
+<tr>
+<td>Sentence</td>
+<td>At sentence boundaries, grouping a few sentences</td>
+<td>Never cuts a sentence</td>
+<td>Sentences vary in length; a lone sentence may lack context</td>
+<td>FAQs, short factual text</td>
+</tr>
+<tr>
+<td>Recursive</td>
+<td>Try the largest separator first (paragraph, then line, then sentence, then word) until pieces fit</td>
+<td>Respects natural boundaries; a sensible default</td>
+<td>Still blind to meaning</td>
+<td>General prose; most projects start here</td>
+</tr>
+<tr>
+<td>Structure-aware</td>
+<td>At the document's own boundaries: headings, list items, table rows, code functions</td>
+<td>Chunks match how the author organised the content; heading path becomes metadata</td>
+<td>Needs parseable structure</td>
+<td>Markdown, HTML, policies, manuals, code</td>
+</tr>
+<tr>
+<td>Semantic</td>
+<td>Embed consecutive sentences; cut where similarity between neighbours drops</td>
+<td>Boundaries follow topic shifts</td>
+<td>An embedding call per sentence; sensitive to the threshold and to embedding quality</td>
+<td>Long unstructured text such as transcripts</td>
+</tr>
+<tr>
+<td>Parent-child (small-to-big)</td>
+<td>Index small chunks; return the larger parent section</td>
+<td>Precise search and full context</td>
+<td>Two stores to keep in sync</td>
+<td>Long documents with local facts</td>
+</tr>
+<tr>
+<td>Sliding window</td>
+<td>Overlapping windows, often sentence plus neighbours</td>
+<td>Nothing falls on a boundary</td>
+<td>Duplicated content; larger index</td>
+<td>Dense text where every sentence matters</td>
+</tr>
+<tr>
+<td>Contextual</td>
+<td>Prepend a short generated description of where the chunk sits in the document</td>
+<td>Chunks stay meaningful out of context</td>
+<td>An LLM call per chunk at index time</td>
+<td>Documents full of references such as "the above limit"</td>
+</tr>
+<tr>
+<td>Late chunking</td>
+<td>Embed the whole document with a long-context model, then pool token vectors per chunk</td>
+<td>Each chunk vector carries document context</td>
+<td>Needs a long-context embedding model</td>
+<td>Documents with heavy cross-reference</td>
+</tr>
+<tr>
+<td>Agentic or proposition-based</td>
+<td>An LLM splits text into standalone factual statements</td>
+<td>Highest precision per chunk</td>
+<td>Slow and costly; risk of altering content</td>
+<td>Small, high-value corpora</td>
+</tr>
+<tr>
+<td>Modality-specific</td>
+<td>Tables as whole tables or row groups with headers repeated; code by function or class; slides per slide</td>
+<td>Preserves units that break when cut</td>
+<td>A parser per format</td>
+<td>Financial reports, codebases, decks</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Overlap.</strong> Repeating the last 10 to 20% of one chunk at the start of the next protects facts that straddle a boundary. It costs index size and returns near-duplicates, so deduplicate after retrieval. Structure-aware and parent-child chunking reduce the need for it.</p>
+<p><strong>Size.</strong> Measure in tokens, not characters, since the limits are in tokens. A common starting range is 200 to 500 tokens for prose. The right value is found by evaluation, not by rule.</p>
+<p><strong>Example.</strong> Three strategies on a short policy document, then a retrieval test. Word-count vectors stand in for an embedding model. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="n">DOC</span> <span class="o">=</span> <span class="s2">"""# Refund policy</span>
+
+<span class="s2">## Card refunds</span>
+<span class="s2">Refunds are processed within 5 business days of approval. The amount returns to the original card. Partial refunds are allowed up to the settled amount.</span>
+
+<span class="s2">## Chargebacks</span>
+<span class="s2">A chargeback must be disputed within 45 days of the notice. Evidence must include the order record and proof of delivery. Late disputes are rejected by the network.</span>
+
+<span class="s2">## Wire transfers</span>
+<span class="s2">Wire transfers above 10,000 USD require a second approver. Transfers to new beneficiaries are held for one business day."""</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">fixed</span><span class="p">(</span><span class="n">text</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="mi">120</span><span class="p">,</span> <span class="n">overlap</span><span class="o">=</span><span class="mi">20</span><span class="p">):</span>
+    <span class="n">step</span> <span class="o">=</span> <span class="n">size</span> <span class="o">-</span> <span class="n">overlap</span>
+    <span class="k">return</span> <span class="p">[</span><span class="n">text</span><span class="p">[</span><span class="n">i</span><span class="p">:</span><span class="n">i</span> <span class="o">+</span> <span class="n">size</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">text</span><span class="p">),</span> <span class="n">step</span><span class="p">)</span> <span class="k">if</span> <span class="n">text</span><span class="p">[</span><span class="n">i</span><span class="p">:</span><span class="n">i</span> <span class="o">+</span> <span class="n">size</span><span class="p">]</span><span class="o">.</span><span class="n">strip</span><span class="p">()]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">recursive</span><span class="p">(</span><span class="n">text</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="mi">200</span><span class="p">,</span> <span class="n">seps</span><span class="o">=</span><span class="p">(</span><span class="s2">"</span><span class="se">\n\n</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">,</span> <span class="s2">". "</span><span class="p">,</span> <span class="s2">" "</span><span class="p">)):</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">text</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">size</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">text</span><span class="o">.</span><span class="n">strip</span><span class="p">()]</span> <span class="k">if</span> <span class="n">text</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="k">else</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">sep</span> <span class="ow">in</span> <span class="n">seps</span><span class="p">:</span>                                   <span class="c1"># largest separator first</span>
+        <span class="k">if</span> <span class="n">sep</span> <span class="ow">in</span> <span class="n">text</span><span class="p">:</span>
+            <span class="n">out</span><span class="p">,</span> <span class="n">cur</span> <span class="o">=</span> <span class="p">[],</span> <span class="s2">""</span>
+            <span class="k">for</span> <span class="n">part</span> <span class="ow">in</span> <span class="n">text</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">sep</span><span class="p">):</span>
+                <span class="n">cand</span> <span class="o">=</span> <span class="n">cur</span> <span class="o">+</span> <span class="n">sep</span> <span class="o">+</span> <span class="n">part</span> <span class="k">if</span> <span class="n">cur</span> <span class="k">else</span> <span class="n">part</span>
+                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">cand</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">size</span><span class="p">:</span>
+                    <span class="n">cur</span> <span class="o">=</span> <span class="n">cand</span>                         <span class="c1"># keep packing</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">cur</span><span class="p">:</span> <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">cur</span><span class="p">)</span>
+                    <span class="n">cur</span> <span class="o">=</span> <span class="n">part</span>
+            <span class="k">if</span> <span class="n">cur</span><span class="p">:</span> <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">cur</span><span class="p">)</span>
+            <span class="k">return</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">piece</span> <span class="ow">in</span> <span class="n">out</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">recursive</span><span class="p">(</span><span class="n">piece</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">seps</span><span class="p">)]</span>
+    <span class="k">return</span> <span class="n">fixed</span><span class="p">(</span><span class="n">text</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">by_heading</span><span class="p">(</span><span class="n">text</span><span class="p">):</span>                                  <span class="c1"># structure-aware, for Markdown</span>
+    <span class="n">out</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">buf</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">flush</span><span class="p">():</span>
+        <span class="n">body</span> <span class="o">=</span> <span class="s2">" "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">buf</span> <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">strip</span><span class="p">())</span>
+        <span class="k">if</span> <span class="n">body</span><span class="p">:</span> <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="s2">" &gt; "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">path</span><span class="p">),</span> <span class="n">body</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">():</span>
+        <span class="n">m</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">match</span><span class="p">(</span><span class="sa">r</span><span class="s2">"(#+)\s+(.*)"</span><span class="p">,</span> <span class="n">line</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">m</span><span class="p">:</span>
+            <span class="n">flush</span><span class="p">();</span> <span class="n">buf</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+            <span class="n">path</span><span class="p">[:]</span> <span class="o">=</span> <span class="n">path</span><span class="p">[:</span><span class="nb">len</span><span class="p">(</span><span class="n">m</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="p">[</span><span class="n">m</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="mi">2</span><span class="p">)]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">buf</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">line</span><span class="p">)</span>
+    <span class="n">flush</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">out</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">fixed</span><span class="p">(</span><span class="n">DOC</span><span class="p">)),</span> <span class="nb">len</span><span class="p">(</span><span class="n">recursive</span><span class="p">(</span><span class="n">DOC</span><span class="p">)),</span> <span class="nb">len</span><span class="p">(</span><span class="n">by_heading</span><span class="p">(</span><span class="n">DOC</span><span class="p">)))</span>     <span class="c1"># 6 3 3</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">repr</span><span class="p">(</span><span class="n">fixed</span><span class="p">(</span><span class="n">DOC</span><span class="p">)[</span><span class="mi">1</span><span class="p">]))</span>
+<span class="c1"># 't returns to the original card. Partial refunds are allowed up to the settled amount.\n\n## Chargebacks\nA chargeback must '</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">by_heading</span><span class="p">(</span><span class="n">DOC</span><span class="p">)[</span><span class="mi">1</span><span class="p">])</span>
+<span class="c1"># ('Refund policy &gt; Chargebacks', 'A chargeback must be disputed within 45 days of the notice. Evidence must ...')</span>
+
+<span class="c1"># Retrieval test: is the top chunk the one that contains the answer?</span>
+<span class="n">Q</span> <span class="o">=</span> <span class="s2">"How long do I have to dispute a chargeback?"</span>
+<span class="n">STOP</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="s2">"the a of to is are be by for and must within up one how do i have long"</span><span class="o">.</span><span class="n">split</span><span class="p">())</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">top_chunk</span><span class="p">(</span><span class="n">chunks</span><span class="p">):</span>
+    <span class="n">words</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="n">re</span><span class="o">.</span><span class="n">findall</span><span class="p">(</span><span class="sa">r</span><span class="s2">"[a-z]+"</span><span class="p">,</span> <span class="n">s</span><span class="o">.</span><span class="n">lower</span><span class="p">())</span>
+    <span class="n">vocab</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(({</span><span class="n">w</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">chunks</span> <span class="k">for</span> <span class="n">w</span> <span class="ow">in</span> <span class="n">words</span><span class="p">(</span><span class="n">c</span><span class="p">)}</span> <span class="o">|</span> <span class="nb">set</span><span class="p">(</span><span class="n">words</span><span class="p">(</span><span class="n">Q</span><span class="p">)))</span> <span class="o">-</span> <span class="n">STOP</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">embed</span><span class="p">(</span><span class="n">s</span><span class="p">):</span>
+        <span class="n">v</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">words</span><span class="p">(</span><span class="n">s</span><span class="p">)</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="n">w</span><span class="p">)</span> <span class="k">for</span> <span class="n">w</span> <span class="ow">in</span> <span class="n">vocab</span><span class="p">],</span> <span class="nb">float</span><span class="p">)</span>
+        <span class="n">n</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">v</span> <span class="o">/</span> <span class="n">n</span> <span class="k">if</span> <span class="n">n</span> <span class="k">else</span> <span class="n">v</span>
+    <span class="n">best</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">chunks</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">embed</span><span class="p">(</span><span class="n">Q</span><span class="p">)</span> <span class="o">@</span> <span class="n">embed</span><span class="p">(</span><span class="n">c</span><span class="p">)))</span>
+    <span class="k">return</span> <span class="s2">"45 days"</span> <span class="ow">in</span> <span class="n">best</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">top_chunk</span><span class="p">(</span><span class="n">fixed</span><span class="p">(</span><span class="n">DOC</span><span class="p">)))</span>                                           <span class="c1"># False</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">top_chunk</span><span class="p">(</span><span class="n">recursive</span><span class="p">(</span><span class="n">DOC</span><span class="p">)))</span>                                       <span class="c1"># True</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">top_chunk</span><span class="p">([</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">body</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">path</span><span class="p">,</span> <span class="n">body</span> <span class="ow">in</span> <span class="n">by_heading</span><span class="p">(</span><span class="n">DOC</span><span class="p">)]))</span>  <span class="c1"># True</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Strategy</th>
+<th>Chunks</th>
+<th>Cut mid-sentence</th>
+<th>Top chunk contains the answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fixed, 120 characters with 20 overlap</td>
+<td>6</td>
+<td>All 6</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Recursive, up to 200 characters</td>
+<td>3</td>
+<td>None</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>By heading, with the heading path prepended</td>
+<td>3</td>
+<td>None</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table></div>
+<p>Fixed-size chunking split the chargeback section so that the heading "Chargebacks" landed in one chunk and "45 days" in the next. The query matched the chunk with the heading, which does not contain the answer. The other two strategies kept the section whole.</p>
+<p>A note on semantic chunking: run on the same document with these word-count vectors, it cut between almost every pair of sentences, because neighbouring sentences on one topic share few exact words. It depends entirely on a real embedding model and a tuned threshold.</p>
+<p><strong>Metadata is part of the chunk.</strong> Store with each chunk: source document and version, heading path, page or line range, date, language, and access-control tags. The heading path can also be prepended to the text before embedding, as in the example; it is the cheapest form of contextual chunking and often the most effective.</p>
+<p><strong>By document type.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Content</th>
+<th>Start with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Policies, manuals, wikis</td>
+<td>Structure-aware by heading, with the heading path prepended; recursive inside long sections</td>
+</tr>
+<tr>
+<td>Contracts and regulations</td>
+<td>By clause or article, keeping definitions and cross-references as metadata; parent-child so a clause returns with its section</td>
+</tr>
+<tr>
+<td>PDFs with mixed layout</td>
+<td>Layout-aware parsing first; then text by section, tables whole, figures with captions</td>
+</tr>
+<tr>
+<td>Tables and financial statements</td>
+<td>Whole table if it fits; otherwise row groups with the header row repeated in each</td>
+</tr>
+<tr>
+<td>Source code</td>
+<td>By function or class using the language's syntax tree, with file path and signature</td>
+</tr>
+<tr>
+<td>Chat logs and transcripts</td>
+<td>By speaker turn or time window; semantic chunking for long monologues</td>
+</tr>
+<tr>
+<td>Tickets and FAQs</td>
+<td>One item per chunk; no splitting needed</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How to choose.</strong></p>
+<ol>
+<li>Start with structure-aware chunking if the documents have structure, otherwise recursive at about 300 tokens with 10 to 15% overlap.</li>
+<li>Build a set of 50 to 100 real questions, each tagged with the passage that answers it.</li>
+<li>Measure recall@k for the retriever alone (Part 1, ranking metrics).</li>
+<li>Read the failures. Answers split across chunks call for larger chunks, overlap or parent-child. Right chunk ranked low calls for smaller chunks or contextual headers. Tables mangled calls for a table-specific path.</li>
+<li>Change one thing and measure again.</li>
+</ol>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>A condition separated from its rule: "except for amounts above 10,000" in the next chunk.</li>
+<li>Orphaned references: "as described above" with nothing above.</li>
+<li>Tables flattened into a run of numbers with no headers.</li>
+<li>Duplicate boilerplate, such as headers, footers and disclaimers, in every chunk, which pollutes similarity. Strip it before chunking.</li>
+<li>Stale chunks left in the index after a document is updated or deleted. Key chunks by document id and version so they can be replaced together, which also matters for deletion requests.</li>
+<li>Chunking by characters when the embedding model's limit is in tokens, silently truncating long chunks.</li>
+</ul>
 <h2 id="multi-vector-and-multimodal-rag">Multi-vector and multimodal RAG</h2>
 <p>Multi-vector RAG stores several different vectors for each document, searches on the small precise ones, and hands the model the large complete one.</p>
 <p>"Multi variable RAG" is not a standard term. This section covers the two established ideas it most likely refers to: multi-vector retrieval and multimodal RAG.</p>

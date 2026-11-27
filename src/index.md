@@ -9,17 +9,18 @@ Read the parts in order; each part uses only ideas from the parts before it.
 | Part | Topics | The question it answers |
 | --- | --- | --- |
 | [1 · Classical ML](classical-ml.html) | Discriminative vs generative, linear regression, logistic regression, softmax, support vector machines, model performance metrics | How does a machine learn anything from examples? |
-| [2 · Neural networks](neural-networks.html) | Neural networks, deep networks, convolutional networks, Transformers | How does it learn its own features, for images and for language? |
-| [3 · LLMs & system design](llm-system-design.html) | LLM design, tuning techniques, LLM evaluation metrics, generative AI system design, translation system, GPT / Claude-style system | How is a language model built, adapted and served? |
-| [4 · RAG](rag.html) | RAG, multi-vector and multimodal RAG, decision-making RAG, structured RAG | How does a model answer from facts it was never trained on? |
+| [2 · Neural networks](neural-networks.html) | Neural networks, deep networks, convolutional networks, Transformers, diffusion models | How does it learn its own features, for images and for language? |
+| [3 · LLMs & system design](llm-system-design.html) | LLM design, tuning techniques, LoRA, RLHF and DPO, distilled models, inference engines, LLM evaluation metrics, generative AI system design, translation system, GPT / Claude-style system | How is a language model built, adapted and served? |
+| [4 · RAG](rag.html) | RAG, chunking strategies, multi-vector and multimodal RAG, decision-making RAG, structured RAG | How does a model answer from facts it was never trained on? |
 | [5 · Prompts, agents, MCP](agents-mcp.html) | Prompt types, agentic AI, agentic patterns, the agentic-chatops repository, MCP | How does a model go from answering to acting? |
 | [6 · Frameworks](frameworks.html) | LangChain, LangGraph, CrewAI, AutoGen, n8n | Which tool packages all of this, and when is none needed? |
 | [6a · LangChain reference](langchain-reference.html) | Models, messages, tools, agents, middleware, structured output, memory, streaming, retrieval, MCP, legacy map | What is the exact API for each LangChain component? |
+| [6b · LangGraph reference](langgraph-reference.html) | State, nodes and edges, Send and Command, persistence, interrupts, streaming, reliability, subgraphs, use cases, pitfalls | What is the exact API for each LangGraph component, and which graph shape fits which problem? |
 | [7 · Production patterns](production-patterns.html) | Prompt, harness and loop engineering; 34 patterns; a worked payment-dispute agent | What makes an agent safe to run unattended? |
 
 Every topic follows the same order: why it exists, the core idea, mechanics, a worked example, failure modes and trade-offs, and when not to use it.
 
-Examples are in Python. The NumPy and scikit-learn examples in Parts 1 and 2 were run and their printed results are the real outputs. Examples that call a model or a framework are illustrative and were not executed.
+Examples are in Python. The NumPy and scikit-learn examples in Parts 1 to 4 were run and their printed results are the real outputs, as were the LangGraph reference examples, which use stand-in functions in place of a model. Other examples that call a model or a framework are illustrative and were not executed.
 
 Two topic names were interpreted: "multi variable RAG" as multi-vector and multimodal RAG, and "decisive RAG" as the adaptive / corrective / agentic family. Neither is a standard term.
 

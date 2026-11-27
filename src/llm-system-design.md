@@ -146,6 +146,469 @@ print(study.best_params)
 
 **When not to fine-tune.** The facts change weekly, you have under a few hundred examples, or you have not yet tried a better prompt with retrieval.
 
+## LoRA in depth
+
+LoRA adapts a frozen model by training two small matrices per layer whose product is added to the original weights, so a new behaviour costs a fraction of a percent of the parameters.
+
+The tuning section above introduces the idea. This section shows it working and covers the choices you make when using it.
+
+**Why it works.** Fine-tuning changes a weight matrix W by some ΔW. Empirically, the change needed for a new task has low intrinsic rank: it can be written as B times A, where B is d × r and A is r × d with r far smaller than d. So freeze W and learn only B and A.
+
+```latex
+h = W x + \frac{\alpha}{r}\, B A x \qquad W \in \mathbb{R}^{d \times d}\ \text{frozen},\quad B \in \mathbb{R}^{d \times r},\ A \in \mathbb{R}^{r \times d}\ \text{trained}
+```
+
+B starts at zero and A at small random values, so at the first step BA = 0 and the model behaves exactly like the base model.
+
+**Example.** A 64 × 64 "pretrained" layer, and a new task whose ideal weights differ from it by a rank-2 change. Run; the printed values are real.
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+
+d = 64
+W0 = rng.normal(size=(d, d)) / np.sqrt(d)                               # frozen base weights
+delta = rng.normal(size=(d, 2)) @ rng.normal(size=(2, d)) * 0.1         # the task needs a rank-2 change
+X, Xt = rng.normal(size=(2000, d)), rng.normal(size=(500, d))
+Y, Yt = X @ (W0 + delta).T, Xt @ (W0 + delta).T
+mse = lambda W: float(((Xt @ W.T - Yt) ** 2).mean())
+
+def full_finetune(steps=400, lr=0.05):
+    W = W0.copy()
+    for _ in range(steps):
+        W -= lr * 2 * ((X @ W.T - Y).T @ X) / len(X)
+    return W
+
+def lora(rank, steps=4000, lr=0.02):
+    A = rng.normal(size=(rank, d)) * 0.01          # small random
+    B = np.zeros((d, rank))                        # zero: starts as the base model
+    for _ in range(steps):
+        G = 2 * ((X @ (W0 + B @ A).T - Y).T @ X) / len(X)      # gradient w.r.t. the full matrix
+        B, A = B - lr * G @ A.T, A - lr * B.T @ G              # chain rule onto B and A
+    return B, A
+
+print(round(mse(W0), 4))                           # 1.2077   base model on the new task
+print(round(mse(full_finetune()), 6))              # 0.0      4,096 weights trained
+for rank in (1, 2, 4):
+    B, A = lora(rank)
+    print(rank, 2 * d * rank, round(mse(W0 + B @ A), 6))
+# 1 128 0.417446
+# 2 256 0.0
+# 4 512 0.0
+
+B, A = lora(2)
+x = rng.normal(size=d)
+print(np.allclose((W0 + B @ A) @ x, W0 @ x + B @ (A @ x)))      # True: the adapter merges exactly
+```
+
+| Method | Weights trained | Test error |
+| --- | --- | --- |
+| Frozen base | 0 | 1.2077 |
+| Full fine-tune | 4,096 | 0.000000 |
+| LoRA, rank 1 | 128 | 0.417446 |
+| LoRA, rank 2 | 256 | 0.000000 |
+| LoRA, rank 4 | 512 | 0.000000 |
+
+Rank 2 matches full fine-tuning with 6% of the weights, because the task's change really is rank 2. Rank 1 cannot represent it and stalls. Rank 4 gains nothing. Real tasks do not announce their rank, so you find it by trying a few values. At LLM scale the ratio is far more favourable: a 4,096-wide layer at rank 8 trains 0.4% of its weights.
+
+**The settings.**
+
+| Setting | Meaning | Starting point |
+| --- | --- | --- |
+| `r` (rank) | Capacity of the adapter | 8 to 16; raise to 32 or 64 for harder shifts |
+| `lora_alpha` | Scale; the update is multiplied by alpha / r | 2 × r |
+| `target_modules` | Which matrices get adapters | Attention query and value projections; add key, output and MLP layers for more capacity |
+| `lora_dropout` | Regularisation on the adapter path | 0.05 to 0.1 on small datasets |
+| Learning rate | Higher than full fine-tuning tolerates | Around 1e-4 to 3e-4 |
+
+**Variants.**
+
+| Variant | Change |
+| --- | --- |
+| QLoRA | Load the frozen base in 4-bit precision; train LoRA adapters on top. Fine-tunes large models on one GPU |
+| DoRA | Split each weight into magnitude and direction; apply LoRA to the direction. Often closer to full fine-tuning |
+| rsLoRA | Scale by alpha / √r, which keeps training stable at high rank |
+| AdaLoRA | Allocate rank across layers adaptively during training |
+| Prompt and prefix tuning, IA³ | Even fewer trained parameters; other members of the same parameter-efficient family |
+
+**What you get operationally.**
+
+- Small artefacts: an adapter is megabytes, against gigabytes for the base model.
+- Many tasks on one base: load the base once and swap or stack adapters per request or per tenant. Inference engines such as vLLM support this.
+- No added latency if merged: W + BA is computed once and served as an ordinary weight matrix, as the last line of the example shows.
+- Easy rollback: remove the adapter and the base model is untouched.
+
+**Failure modes.**
+
+- Rank too low: training loss plateaus early, as rank 1 does above.
+- Rank or learning rate too high on little data: the adapter overfits and general ability degrades.
+- Wrong target modules: adapting only attention can be too weak for tasks that need new knowledge rather than new style.
+- Base-model mismatch: an adapter is tied to the exact base weights it was trained on. A different revision silently breaks it; pin both.
+- Merging into a quantised base loses precision. Merge at full precision, then quantise.
+
+**When not to use it.** The task needs a large change in what the model knows, where retrieval or full fine-tuning fits better; or you have fewer than a few hundred good examples, where a better prompt with few-shot examples usually wins.
+
+## RLHF and preference optimisation
+
+RLHF tunes a model toward what people prefer: humans compare outputs, a reward model learns to predict those preferences, and the language model is then optimised to score well on the reward model.
+
+**Why it exists.** Supervised fine-tuning teaches a model to imitate example answers. It cannot teach "be more helpful" or "refuse harmful requests", because nobody can write the single correct answer to every prompt. People are much better at saying which of two answers is better than at writing the ideal one. RLHF turns those comparisons into a training signal.
+
+**The three stages.**
+
+| Stage | Input | Output |
+| --- | --- | --- |
+| 1. Collect preferences | Prompts; two or more model responses each; human rankings | A dataset of (prompt, better, worse) |
+| 2. Train a reward model | The preference dataset | A network that scores any (prompt, response) with one number |
+| 3. Optimise the policy | The LLM, the reward model, an RL algorithm (usually PPO) | An LLM whose outputs score higher |
+
+**Stage 2: the reward model.** It is usually the LLM itself with a single-number head. It is trained so that the preferred response scores higher, using a pairwise logistic (Bradley-Terry) loss:
+
+```latex
+L_{\text{reward}} = -\log \sigma\big(r_\phi(x, y_{\text{better}}) - r_\phi(x, y_{\text{worse}})\big)
+```
+
+**Stage 3: the policy objective.** Maximise expected reward while staying close to the starting model. The KL term is essential.
+
+```latex
+\max_\theta\ \mathbb{E}_{y \sim \pi_\theta(\cdot \mid x)}\big[r_\phi(x, y)\big] - \beta\, \mathrm{KL}\big(\pi_\theta(\cdot \mid x)\ \Vert\ \pi_{\text{ref}}(\cdot \mid x)\big)
+```
+
+Without the penalty the model drifts to whatever the reward model over-scores, including fluent nonsense that the reward model was never trained to reject.
+
+**Example.** One prompt and five candidate responses. The starting policy favours a vague answer. Noisy human comparisons train a reward model, then the policy is optimised against it at three penalty strengths. Run; the printed values are real.
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+
+names = ["helpful+safe", "helpful, rude", "vague", "wrong", "harmful"]
+true_utility = np.array([2.0, 0.5, 0.0, -1.0, -3.0])      # what people actually prefer (hidden)
+pi0_logits = np.array([0.0, 0.8, 1.0, 0.4, 0.2])          # the model after supervised fine-tuning
+soft = lambda z: np.exp(z - z.max()) / np.exp(z - z.max()).sum()
+print(soft(pi0_logits).round(2))                          # [0.12 0.26 0.31 0.17 0.14]
+
+# Stage 1: noisy pairwise human judgements
+pairs = rng.integers(0, 5, size=(400, 2)); pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+p_pref = 1 / (1 + np.exp(-(true_utility[pairs[:, 0]] - true_utility[pairs[:, 1]])))
+labels = (rng.random(len(pairs)) < p_pref).astype(float)  # 1 if the first was preferred
+
+# Stage 2: reward model, one score per response, pairwise logistic loss
+r = np.zeros(5)
+for _ in range(2000):
+    p = 1 / (1 + np.exp(-(r[pairs[:, 0]] - r[pairs[:, 1]])))
+    g = np.zeros(5)
+    np.add.at(g, pairs[:, 0], p - labels); np.add.at(g, pairs[:, 1], labels - p)
+    r -= 0.25 * g / len(pairs)
+r -= r.mean()
+print(r.round(2))                                         # [ 2.26  1.29  0.36 -1.06 -2.85]
+
+# Stage 3: maximise reward minus beta * KL from the starting policy
+def optimise(beta, steps=3000, lr=0.1):
+    z, p0 = pi0_logits.copy(), soft(pi0_logits)
+    for _ in range(steps):
+        p = soft(z)
+        adv = r - beta * (np.log(p) - np.log(p0))
+        z += lr * p * (adv - (p * adv).sum())             # exact policy gradient for a softmax policy
+    p = soft(z)
+    return p.round(2), round(float((p * np.log(p / p0)).sum()), 2)
+
+for beta in (1.0, 0.2, 0.0):
+    print(beta, *optimise(beta))
+# 1.0 [0.43 0.37 0.18 0.02 0.  ] 0.54
+# 0.2 [0.99 0.01 0.   0.   0.  ] 2.07
+# 0.0 [1.   0.   0.   0.   0.  ] 2.14
+```
+
+| | helpful + safe | helpful, rude | vague | wrong | harmful |
+| --- | --- | --- | --- | --- | --- |
+| Hidden human utility | 2.0 | 0.5 | 0.0 | −1.0 | −3.0 |
+| Learned reward (321 comparisons) | 2.26 | 1.29 | 0.36 | −1.06 | −2.85 |
+| Policy before | 0.12 | 0.26 | 0.31 | 0.17 | 0.14 |
+| Policy after, β = 1.0 | 0.43 | 0.37 | 0.18 | 0.02 | 0.00 |
+| Policy after, β = 0.2 | 0.99 | 0.01 | 0.00 | 0.00 | 0.00 |
+| Policy after, β = 0 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+
+Three things to read from it. The reward model recovered the ranking from noisy comparisons but over-scored "helpful, rude" (1.29 against a true 0.5): it is an approximation. With a strong penalty the policy improves and keeps variety. With no penalty it collapses onto the single top-scored response; here that response happens to be the right one, but in a real model the top of an imperfect reward function is often something degenerate.
+
+**DPO: the same goal without the reward model or RL.** Direct preference optimisation shows that the objective above has a closed form, so the policy can be trained on the preference pairs with a simple classification-style loss:
+
+```latex
+L_{\text{DPO}} = -\log \sigma\Big(\beta\Big[\log\frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \log\frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\Big]\Big)
+```
+
+y_w is the preferred response and y_l the rejected one. Trained on the same 321 comparisons with β = 0.5, the toy policy becomes [0.72, 0.23, 0.04, 0.00, 0.00] (computed): the same direction as RLHF, with no sampling, no reward model and no PPO.
+
+| | RLHF with PPO | DPO |
+| --- | --- | --- |
+| Moving parts | Reward model, sampling loop, RL optimiser | One loss on a fixed dataset |
+| Stability | Sensitive to hyperparameters | Close to ordinary fine-tuning |
+| Compute | High: generate, score, update, repeat | Similar to supervised fine-tuning |
+| Explores new outputs | Yes, it samples from the current policy | No, limited to responses in the dataset |
+| Reusable reward signal | Yes, the reward model can score anything | No |
+
+**Relatives.**
+
+| Method | Idea |
+| --- | --- |
+| RLAIF | A model, guided by written principles, provides the preferences instead of people |
+| Constitutional approaches | Train against an explicit written set of principles, using model-generated critiques and revisions |
+| Reward from verifiable outcomes | Use a checkable result, such as tests passing or a correct final answer, as the reward |
+| IPO, KTO, ORPO | Variations on the DPO loss for different data shapes and stability |
+| Best-of-n and rejection sampling | Generate several, keep the one the reward model scores highest; no weight update |
+
+**How RLHF and LoRA fit together.** They answer different questions. RLHF and DPO define *what signal* the model learns from: preferences. LoRA defines *which weights* change: a small adapter. They combine routinely: DPO with LoRA adapters is a common, affordable way to align a model to your own preference data.
+
+| Technique | Training signal | Weights changed |
+| --- | --- | --- |
+| Supervised fine-tuning | Example answers | All, or a LoRA adapter |
+| RLHF | Human comparisons, through a reward model | All, or a LoRA adapter |
+| DPO | Human comparisons, directly | All, or a LoRA adapter |
+| LoRA | Whatever the method above supplies | Low-rank adapters only |
+
+**Failure modes.**
+
+- Reward hacking: the policy finds outputs the reward model scores highly for the wrong reasons, such as length, flattery or confident tone.
+- Sycophancy: raters prefer agreement, so the model learns to agree.
+- Rater bias and inconsistency become model behaviour. Rater guidelines, agreement measurement and a diverse pool matter as much as the algorithm.
+- Mode collapse when the KL penalty is too weak, as the β = 0 row shows.
+- Over-refusal when safety preferences dominate the data.
+- Cost: PPO needs fresh samples every iteration.
+
+**When you would use it yourself.** Rarely the full PPO pipeline; that is for model developers. DPO on a few thousand preference pairs from your own reviewers is practical, for example to make a support model match your tone or a drafting model match analyst edits. Before either, check whether a clearer prompt or supervised fine-tuning on the edited outputs already gets you there.
+
+## Distilled models
+
+Distillation trains a small student model to imitate a large teacher, so the student keeps most of the quality at a fraction of the size, latency and cost.
+
+**Why it exists.** The best model for a task is usually too slow or expensive to serve at scale, and a small model trained directly on the labels is usually worse. A small model trained on the big model's outputs lands in between, often close to the teacher on the narrow task it was distilled for.
+
+**Why it works: dark knowledge.** A hard label says "this is a 4". A teacher's output says "this is 89% a 4, 5% a 7, 3% a 0". Those small probabilities encode which classes resemble each other, and the student learns from every one of them. A temperature above 1 softens the teacher's distribution so that this information is not swamped by the top class.
+
+**The loss.** A weighted sum of matching the teacher's softened distribution and matching the true label, where one exists.
+
+```latex
+L = \alpha\, T^2\, \mathrm{KL}\big(\mathrm{softmax}(z_t / T)\ \Vert\ \mathrm{softmax}(z_s / T)\big) + (1 - \alpha)\, \mathrm{CE}(y,\ \mathrm{softmax}(z_s))
+```
+
+zₜ and zₛ are teacher and student logits. The T² factor keeps the two terms on the same scale as T changes.
+
+**Example.** Handwritten digits. The teacher has 85,002 weights; the student has 1,210, about 70 times fewer. Only 60 labelled examples are available for the student, but the teacher can label a pool of 898 unlabelled ones. Run; the printed values are real.
+
+```python
+import numpy as np
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+from sklearn.neural_network import MLPClassifier
+
+X, y = load_digits(return_X_y=True); X = X / 16.0
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.5, random_state=0)
+Xlab, ylab = Xtr[:60], ytr[:60]                        # the only labels the student may use
+
+teacher = MLPClassifier((256, 256), max_iter=500, random_state=0).fit(Xtr, ytr)
+print(round(teacher.score(Xte, yte), 3))               # 0.973
+
+def softmax(z, T=1.0):
+    z = z / T; e = np.exp(z - z.max(1, keepdims=True)); return e / e.sum(1, keepdims=True)
+
+def logits(model, X):                                  # the teacher's pre-softmax scores
+    h = X
+    for W, b in zip(model.coefs_[:-1], model.intercepts_[:-1]):
+        h = np.maximum(h @ W + b, 0)
+    return h @ model.coefs_[-1] + model.intercepts_[-1]
+
+def train_student(X, target, hidden=16, T=1.0, epochs=3000, lr=0.5):
+    r = np.random.default_rng(0)
+    W1, b1 = r.normal(0, 0.1, (64, hidden)), np.zeros(hidden)
+    W2, b2 = r.normal(0, 0.1, (hidden, 10)), np.zeros(10)
+    for _ in range(epochs):
+        h = np.maximum(X @ W1 + b1, 0)
+        g = (softmax(h @ W2 + b2, T) - target) / len(X)      # cross-entropy gradient at the logits
+        gh = (g @ W2.T) * (h > 0)
+        W2 -= lr * h.T @ g; b2 -= lr * g.sum(0)
+        W1 -= lr * X.T @ gh; b1 -= lr * gh.sum(0)
+    return lambda Z: (np.maximum(Z @ W1 + b1, 0) @ W2 + b2).argmax(1)
+
+hard = train_student(Xlab, np.eye(10)[ylab])                       # 60 true labels
+print(round((hard(Xte) == yte).mean(), 3))                         # 0.813
+
+T = 3.0
+soft_targets = softmax(logits(teacher, Xtr), T)                    # teacher labels the unlabelled pool
+distilled = train_student(Xtr, soft_targets, T=T)
+print(round((distilled(Xte) == yte).mean(), 3))                    # 0.957
+```
+
+| Model | Weights | Test accuracy |
+| --- | --- | --- |
+| Teacher | 85,002 | 0.973 |
+| Student, 60 true labels | 1,210 | 0.813 |
+| Student, distilled from the teacher on 898 unlabelled examples | 1,210 | 0.957 |
+| Student, all 898 true labels (not available in this scenario) | 1,210 | 0.958 |
+
+Distillation recovered the accuracy the student would have had with fifteen times as many labels, without any new human labelling. That is its usual role in practice: the teacher turns cheap unlabelled data into training signal.
+
+**Kinds of distillation.**
+
+| Kind | The student learns from | Typical use |
+| --- | --- | --- |
+| Response (logit) distillation | The teacher's output probabilities | Classifiers; the example above |
+| Feature distillation | The teacher's hidden states or attention maps | Compressing encoders: DistilBERT, TinyBERT, MiniLM |
+| Sequence-level distillation for LLMs | Text the teacher generates: answers, reasoning, tool calls | A small model for one task, using only an API to the teacher |
+| Reasoning distillation | The teacher's step-by-step working as well as its answer | Small models that must reason, not only classify |
+| Step distillation for diffusion | The result of many teacher denoising steps | 1 to 4 step image generators: consistency models, adversarial and distribution-matching distillation |
+| Self-distillation | A copy of itself, or a deeper layer | Regularisation; early-exit models |
+
+**Distilling an LLM for one task, in practice.**
+
+1. Collect real inputs: a few thousand to a few hundred thousand, from logs.
+2. Have the large model answer them with your best prompt.
+3. Filter: drop outputs that fail validation, that a judge model rejects, or that disagree across repeated runs.
+4. Fine-tune a small model on the pairs, usually with LoRA.
+5. Evaluate both models on a held-out set with the metrics in the next sections. Ship the student if it is within tolerance.
+6. Route: send traffic to the student, and fall back to the teacher when the student's confidence or a validator says so.
+
+**How it differs from its neighbours.**
+
+| Technique | Changes | Result |
+| --- | --- | --- |
+| Distillation | The architecture: a new, smaller model is trained | Fewer parameters; needs training |
+| Quantisation | The number format of the same weights | Same parameters in fewer bits; little or no training |
+| Pruning | Removes weights or whole heads and layers | Sparser model; usually needs fine-tuning |
+| LoRA | Adds small trainable matrices to a frozen model | Same size; new behaviour |
+
+They combine: a distilled model is commonly also quantised before serving.
+
+**Trade-offs.**
+
+- The student inherits the teacher's errors and biases, and cannot exceed it on what it was taught.
+- It is narrow. A student distilled for dispute classification is not a general assistant.
+- It lags. When the teacher is upgraded the student must be re-distilled.
+- Licence terms matter: many model providers restrict using outputs to train competing models. Check before distilling from a hosted model.
+- Synthetic data needs the same privacy handling as the real inputs it was generated from.
+
+**When not to distil.** Low volume, where the large model's bill is small; tasks that change every week; or when the quality bar is exactly the teacher's and no drop is acceptable.
+
+## Inference engines
+
+An inference engine is the software that loads model weights and turns requests into tokens as fast and cheaply as the hardware allows; it is to a model what a database engine is to data files.
+
+**Why it exists.** Calling `model.generate()` in a training framework serves one request at a time, recomputes work, and leaves an expensive GPU mostly idle. Serving many users needs batching across requests, memory management for per-request caches, optimised kernels and an API. An inference engine supplies these.
+
+**What it does, from request to token.**
+
+1. Accepts requests through an API, usually OpenAI-compatible, and tokenises them.
+2. Schedules them: admits requests into the running batch as capacity allows.
+3. Runs the prefill pass over the prompt, building each request's key-value cache.
+4. Runs decode steps, one token per request per step, sampling from the logits.
+5. Streams tokens back, and frees a request's cache when it finishes.
+
+**The techniques that make it fast.**
+
+| Technique | Problem | What it does |
+| --- | --- | --- |
+| KV cache | Each new token would recompute attention inputs for the whole prefix | Store every layer's keys and values; compute only the new token's |
+| Continuous batching | With fixed batches, short requests wait for the longest one and new arrivals wait for the whole batch | Add and remove requests at every decode step |
+| Paged KV memory | Caches of different, growing lengths fragment GPU memory | Allocate cache in fixed-size blocks, like virtual memory pages |
+| Prefix caching | Many requests share a long system prompt or conversation history | Reuse the cached state of a shared prefix across requests |
+| Quantisation | Weights do not fit, or memory bandwidth limits speed | Store weights in 8 or 4 bits instead of 16 or 32 |
+| Compiled and fused kernels | Framework overhead per operation | Compile the model graph for the specific GPU |
+| Speculative decoding | One large-model pass per token | A small draft model proposes several tokens; the large model verifies them in one pass |
+| Constrained decoding | Output must be valid JSON or match a grammar | Mask tokens that would break the schema before sampling |
+| Tensor and pipeline parallelism | The model is larger than one GPU | Split layers or tensors across GPUs |
+
+**Example 1: the KV cache.** Run; the outputs are identical and the work differs by 250 times.
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+d = 64
+Wq, Wk, Wv = (rng.normal(size=(d, d)) / np.sqrt(d) for _ in range(3))
+
+def attend(q, K, V):
+    s = q @ K.T / np.sqrt(d); w = np.exp(s - s.max()); w /= w.sum()
+    return w @ V
+
+def no_cache(xs):
+    out, projections = [], 0
+    for t in range(1, len(xs) + 1):
+        X = xs[:t]
+        K, V = X @ Wk, X @ Wv                 # recompute every key and value, every step
+        projections += 2 * t
+        out.append(attend(X[-1] @ Wq, K, V))
+    return np.array(out), projections
+
+def with_cache(xs):
+    out, K, V, projections = [], np.empty((0, d)), np.empty((0, d)), 0
+    for x in xs:
+        K = np.vstack([K, x @ Wk]); V = np.vstack([V, x @ Wv])     # one new key and value
+        projections += 2
+        out.append(attend(x @ Wq, K, V))
+    return np.array(out), projections
+
+xs = rng.normal(size=(500, d))                # 500 tokens
+a, n1 = no_cache(xs); b, n2 = with_cache(xs)
+print(np.allclose(a, b), n1, n2)              # True 250500 1000
+```
+
+The cache trades memory for compute: it grows with every token of every active request, and that memory, not arithmetic, is what limits how many conversations one GPU can hold.
+
+**Example 2: static against continuous batching.** A simulation written for this document: 400 requests with output lengths of 20 to 400 tokens arrive over time; the GPU advances up to 16 requests by one token per step.
+
+| Scheduler | Steps to finish all | Mean latency (steps) | p95 latency (steps) |
+| --- | --- | --- | --- |
+| Static: wait for the whole batch to finish | 9,511 | 1,835 | 3,519 |
+| Continuous: refill slots every step | 6,277 | 81 | 400 |
+
+With static batching a 20-token request sits beside a 400-token one until it ends, and everyone behind them queues. Continuous batching cut mean latency by about 22 times on this workload. It is the single largest scheduling gain and every serious engine has it.
+
+**Example 3: quantisation.** Rounding a random 512 × 512 weight matrix to fewer bits and measuring the change in its output (computed):
+
+| Format | Size against float32 | Relative output error |
+| --- | --- | --- |
+| 8-bit integers | 25% | 1.1% |
+| 4-bit integers, naive rounding | 12.5% | 18.9% |
+
+Eight bits is nearly free. Four bits with naive rounding is not, which is why real 4-bit methods (GPTQ, AWQ, and the GGUF k-quant family) calibrate on data and treat sensitive weights differently.
+
+**The engines.** As of November 2026, per comparisons from [Baseten](https://www.baseten.co/inference-engineering/book/04-software/inference-engines/), [Prem](https://blog.premai.io/10-best-vllm-alternatives-for-llm-inference-in-production-2026) and others, read as search-result summaries rather than in full. This landscape changes quickly; treat it as a starting point.
+
+| Engine | Runs on | Known for | Choose when |
+| --- | --- | --- | --- |
+| vLLM | GPU servers | Paged KV memory, continuous batching, the widest model support and ecosystem | General-purpose serving; the default starting point |
+| SGLang | GPU servers | Aggressive prefix reuse across requests | Agent and multi-turn workloads that share long prefixes |
+| TensorRT-LLM | NVIDIA GPUs only | Compiled engines; usually the highest throughput | Peak performance justifies a harder build |
+| llama.cpp | CPUs, laptops, phones, any GPU | The GGUF format and 4-bit quantisation | Local, edge and air-gapped use |
+| Ollama | The same, as a wrapper over llama.cpp | One-command local models | Development and prototyping |
+| Text Generation Inference (TGI) | GPU servers | Hugging Face's server | Existing deployments only: reported in maintenance mode since December 2025 |
+| Triton, KServe, Ray Serve | Any | Model-serving layers that host an engine | You need multi-model routing, autoscaling and non-LLM models alongside |
+| Managed APIs and endpoints | The provider's hardware | No engine to run | Volume does not justify owning GPUs |
+
+**Metrics an engine is judged on.**
+
+| Metric | Meaning | Driven by |
+| --- | --- | --- |
+| Time to first token | Queue wait plus the prefill pass | Prompt length, load, prefix caching |
+| Tokens per second per request | Decode speed a user sees | Model size, quantisation, batch size |
+| Throughput | Total tokens per second across all requests | Batching efficiency |
+| Concurrency | Requests held at once | GPU memory for KV caches |
+| Cost per million tokens | GPU price divided by throughput | All of the above |
+
+Latency and throughput pull against each other: larger batches raise throughput and slow each request. Tune to a latency target, then maximise throughput under it.
+
+**Sizing sketch.** If one GPU sustains 2,500 output tokens per second in total and your traffic needs 35 requests per second at 500 output tokens each, that is 17,500 tokens per second, or 7 GPUs before headroom. Measure the first number with your own model, prompts and latency target; published benchmarks rarely match your workload.
+
+**Beyond text.** Diffusion models have their own serving concerns: the cost is steps times resolution rather than tokens, there is no KV cache, and the levers are fewer steps, distilled models, compiled denoisers and batching several images per pass.
+
+**Operational and security notes.**
+
+- Pin the engine version and the model revision together; both affect outputs.
+- Benchmark with realistic prompt lengths and concurrency, and with the sampling settings you will use.
+- Self-hosting keeps prompts inside your network, which simplifies data-residency and PCI scoping, and makes patching, access control and audit logging your job.
+- Model files are executable-adjacent artefacts. Load weights only from trusted sources and prefer safe formats such as safetensors and GGUF over pickled checkpoints.
+- Prefix and semantic caches must be partitioned by tenant.
+
+**When not to run your own.** Low or spiky volume, no one to operate GPUs, or a need for the strongest proprietary models. A managed API is cheaper until utilisation is consistently high.
+
 ## LLM evaluation metrics
 
 Evaluating a language model means scoring open-ended text, so no single metric works; you pick a small set that matches the task and accept that each one measures only part of quality.

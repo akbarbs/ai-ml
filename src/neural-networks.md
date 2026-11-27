@@ -229,3 +229,128 @@ A model is this block repeated N times: 12 for BERT-base, around 100 for the lar
 - Output is a probability over tokens. It is fluent by construction and correct only by training; that gap is where hallucination lives.
 
 **When not to use it.** Small data, hard real-time limits, or tabular features. Fraud scoring at 5 ms per transaction is still a tree model's job.
+
+## Diffusion models
+
+A diffusion model learns to remove a little noise from data, and generates by starting from pure noise and removing it step by step.
+
+**Why it exists.** Generating an image in one shot is hard: the model must turn random numbers into a coherent picture in a single pass. GANs do this and are fast, but training is unstable and they tend to drop parts of the data distribution. Diffusion splits the job into many easy steps, each a small denoising task trained with an ordinary regression loss. That stability is why it became the standard for images, video and audio.
+
+**Two processes.**
+
+| Process | Direction | Learned? | What happens |
+| --- | --- | --- | --- |
+| Forward | Data to noise | No, fixed | Add a little Gaussian noise at each of T steps until nothing but noise is left |
+| Reverse | Noise to data | Yes | A network predicts the noise in the current sample; subtract a portion; repeat |
+
+**Forward process.** With a noise schedule βₜ and ᾱₜ the running product of (1 − β), any noise level can be reached from clean data in one step:
+
+```latex
+x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, I)
+```
+
+**Training.** Pick a real sample, a random step t and random noise ε; make xₜ with the formula above; ask the network to recover ε. The loss is mean squared error.
+
+```latex
+L = \mathbb{E}_{x_0,\, t,\, \varepsilon}\ \big\lVert \varepsilon - \varepsilon_\theta(x_t, t) \big\rVert^2
+```
+
+This is the same model, loss and optimiser pattern as linear regression in Part 1, with a network as the model and noise as the target.
+
+**Sampling.** Start from noise and apply the network T times. DDPM adds fresh noise at each step (stochastic). DDIM does not (deterministic) and can skip steps, trading quality for speed.
+
+**Example.** One-dimensional data with two clusters, at −2 and +2. To keep the example free of a training loop, it uses the exact noise predictor for this data, which is what a trained network would approximate. Run; the printed values are real.
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+
+T = 200
+betas = np.linspace(1e-4, 0.05, T)
+alphas = 1 - betas
+abar = np.cumprod(alphas)
+
+x0 = rng.choice([-2.0, 2.0], 20000) + 0.3 * rng.normal(size=20000)     # the data
+
+# forward: structure dissolves into noise
+for t in (0, 99, 199):
+    xt = np.sqrt(abar[t]) * x0 + np.sqrt(1 - abar[t]) * rng.normal(size=x0.size)
+    print(t + 1, round(float(abar[t]), 3), round(float(xt.std()), 2))
+# 1   1.0    2.02      still two clusters
+# 100 0.283  1.37
+# 200 0.006  1.01      indistinguishable from standard noise
+
+def eps_star(x, t):                    # exact noise predictor for this two-cluster data
+    a, var = np.sqrt(abar[t]), abar[t] * 0.09 + (1 - abar[t])
+    logw = np.stack([-(x - a * m) ** 2 / (2 * var) for m in (-2.0, 2.0)])
+    w = np.exp(logw - logw.max(0)); w /= w.sum(0)
+    score = sum(w[i] * (-(x - a * m) / var) for i, m in enumerate((-2.0, 2.0)))
+    return -np.sqrt(1 - abar[t]) * score
+
+def ddpm(n):                           # reverse: one small denoising step at a time
+    x = rng.normal(size=n)
+    for t in range(T - 1, -1, -1):
+        x = (x - betas[t] / np.sqrt(1 - abar[t]) * eps_star(x, t)) / np.sqrt(alphas[t])
+        if t > 0:
+            x += np.sqrt(betas[t]) * rng.normal(size=n)
+    return x
+
+def ddim(n, steps):                    # deterministic, with skipped steps
+    x = rng.normal(size=n)
+    ts = np.linspace(T - 1, 0, steps).round().astype(int)
+    for i, t in enumerate(ts):
+        eps = eps_star(x, t)
+        x0_hat = (x - np.sqrt(1 - abar[t]) * eps) / np.sqrt(abar[t])
+        prev = abar[ts[i + 1]] if i + 1 < len(ts) else 1.0
+        x = np.sqrt(prev) * x0_hat + np.sqrt(1 - prev) * eps
+    return x
+
+near = lambda x: round(float((np.minimum(abs(x - 2), abs(x + 2)) < 0.9).mean()), 3)
+print(near(x0), near(ddpm(20000)))                       # 0.997 0.996
+print([near(ddim(20000, s)) for s in (50, 10, 4, 2)])    # [0.997, 0.991, 0.882, 0.0]
+```
+
+Starting from pure noise, 200 denoising steps put 99.6% of samples in a cluster, against 99.7% for real data, split evenly between the two. With the deterministic sampler, 10 steps is nearly as good, 4 steps is visibly worse, and 2 steps misses the clusters completely. That curve, quality against number of steps, is the central engineering trade-off of diffusion.
+
+**What a real system adds.**
+
+| Component | Purpose |
+| --- | --- |
+| Denoising network | A U-Net (convolutional, with skip connections) or a Diffusion Transformer (DiT) operating on patches |
+| Latent space | A VAE compresses the image about 8× per side; diffusion runs on the small latent, and the VAE decodes at the end. This is latent diffusion |
+| Conditioning | A text encoder turns the prompt into vectors the denoiser attends to through cross-attention |
+| Classifier-free guidance | Run the denoiser with and without the prompt and extrapolate toward the prompted result; higher guidance follows the prompt more closely at some cost to variety |
+| Noise schedule and sampler | Choose how noise levels are spaced and how to step between them |
+
+**Variants.**
+
+| Variant | Idea |
+| --- | --- |
+| DDPM | The original formulation: many stochastic steps |
+| DDIM | Deterministic sampling that can skip steps |
+| Score-based models | The same thing viewed as learning the gradient of log-density and solving a differential equation |
+| Latent diffusion | Diffuse in a compressed latent space; made high resolution affordable |
+| Flow matching, rectified flow | Learn a velocity along a straight path from noise to data; fewer steps, simpler training. Common in current image and video models |
+| Consistency and distilled models | Train a student to jump to the result in 1 to 4 steps (see Distilled models in Part 3) |
+
+**Diffusion against other generators.**
+
+| | GAN | VAE | Diffusion | Autoregressive Transformer |
+| --- | --- | --- | --- | --- |
+| Training | Unstable, adversarial | Stable | Stable | Stable |
+| Sample quality | High | Blurry | Highest for images | Highest for text |
+| Coverage of the data | Can drop modes | Good | Good | Good |
+| Sampling cost | One pass | One pass | Many passes | One pass per token |
+
+**Applications.** Text-to-image, image editing and inpainting, super-resolution, text-to-video, audio and speech synthesis, molecule and protein structure generation, synthetic data, robot action policies.
+
+**Evaluation.** FID (distance between feature statistics of generated and real images; lower is better), CLIPScore (agreement between image and prompt), and human preference. None captures everything, as with the text metrics in Part 3.
+
+**Failure modes.**
+
+- Slow sampling: tens of network passes per image. Fix with better samplers, fewer steps and distillation.
+- Prompt adherence: counts, spatial relations and text inside images remain weak spots.
+- Memorisation: a model can reproduce training images, which raises copyright and privacy risk.
+- Misuse: realistic fakes. Deployed systems add input and output filters, watermarking and provenance metadata.
+
+**When not to use it.** Discrete outputs such as text and code, where autoregressive models lead; and hard real-time generation, unless a distilled few-step model is good enough.

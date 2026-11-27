@@ -30,6 +30,7 @@
 </div>
 
 <a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="langgraph-reference.html">6b · LangGraph reference</a>
 <a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
@@ -323,6 +324,7 @@
 <li>Checkpointed state is stored data. If it holds personal or card data, it falls under the same retention, encryption and access rules as any other store.</li>
 </ul>
 <p><strong>When not to use it.</strong> A linear pipeline with no branches, loops, pauses or need to resume. A few function calls in sequence is clearer.</p>
+<p>The full API by component, with run examples and use cases, is on the <a href="langgraph-reference.html">LangGraph reference</a> page.</p>
 <h2 id="crewai">CrewAI</h2>
 <p>CrewAI organises multi-agent work as a team: you describe each agent's role and each task's expected output, and the framework runs the hand-offs.</p>
 <p><strong>Why it exists.</strong> Many tasks decompose the way a human team would do them: someone researches, someone writes, someone reviews. Describing roles and deliverables is quicker than drawing a graph, and people outside engineering can read the definition.</p>

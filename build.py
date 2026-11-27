@@ -16,6 +16,7 @@ PAGES = [
     ("agents-mcp", "5 · Prompts, agents, MCP"),
     ("frameworks", "6 · Frameworks"),
     ("langchain-reference", "6a · LangChain reference"),
+    ("langgraph-reference", "6b · LangGraph reference"),
     ("production-patterns", "7 · Production patterns"),
 ]
 

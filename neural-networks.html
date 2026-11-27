@@ -20,6 +20,7 @@
 <li><a href="#deep-neural-networks">Deep neural networks</a></li>
 <li><a href="#convolutional-networks">Convolutional networks</a></li>
 <li><a href="#transformer-architecture-types-and-applications">Transformer architecture, types and applications</a></li>
+<li><a href="#diffusion-models">Diffusion models</a></li>
 </ul>
 </div>
 
@@ -28,6 +29,7 @@
 <a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
 <a class="page" href="frameworks.html">6 · Frameworks</a>
 <a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="langgraph-reference.html">6b · LangGraph reference</a>
 <a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
@@ -325,6 +327,210 @@
 <li>Output is a probability over tokens. It is fluent by construction and correct only by training; that gap is where hallucination lives.</li>
 </ul>
 <p><strong>When not to use it.</strong> Small data, hard real-time limits, or tabular features. Fraud scoring at 5 ms per transaction is still a tree model's job.</p>
+<h2 id="diffusion-models">Diffusion models</h2>
+<p>A diffusion model learns to remove a little noise from data, and generates by starting from pure noise and removing it step by step.</p>
+<p><strong>Why it exists.</strong> Generating an image in one shot is hard: the model must turn random numbers into a coherent picture in a single pass. GANs do this and are fast, but training is unstable and they tend to drop parts of the data distribution. Diffusion splits the job into many easy steps, each a small denoising task trained with an ordinary regression loss. That stability is why it became the standard for images, video and audio.</p>
+<p><strong>Two processes.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Process</th>
+<th>Direction</th>
+<th>Learned?</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Forward</td>
+<td>Data to noise</td>
+<td>No, fixed</td>
+<td>Add a little Gaussian noise at each of T steps until nothing but noise is left</td>
+</tr>
+<tr>
+<td>Reverse</td>
+<td>Noise to data</td>
+<td>Yes</td>
+<td>A network predicts the noise in the current sample; subtract a portion; repeat</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Forward process.</strong> With a noise schedule βₜ and ᾱₜ the running product of (1 − β), any noise level can be reached from clean data in one step:</p>
+<div class="math">\[x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, I)\]</div>
+
+<p><strong>Training.</strong> Pick a real sample, a random step t and random noise ε; make xₜ with the formula above; ask the network to recover ε. The loss is mean squared error.</p>
+<div class="math">\[L = \mathbb{E}_{x_0,\, t,\, \varepsilon}\ \big\lVert \varepsilon - \varepsilon_\theta(x_t, t) \big\rVert^2\]</div>
+
+<p>This is the same model, loss and optimiser pattern as linear regression in Part 1, with a network as the model and noise as the target.</p>
+<p><strong>Sampling.</strong> Start from noise and apply the network T times. DDPM adds fresh noise at each step (stochastic). DDIM does not (deterministic) and can skip steps, trading quality for speed.</p>
+<p><strong>Example.</strong> One-dimensional data with two clusters, at −2 and +2. To keep the example free of a training loop, it uses the exact noise predictor for this data, which is what a trained network would approximate. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+<span class="n">T</span> <span class="o">=</span> <span class="mi">200</span>
+<span class="n">betas</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="mf">1e-4</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">,</span> <span class="n">T</span><span class="p">)</span>
+<span class="n">alphas</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">betas</span>
+<span class="n">abar</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">cumprod</span><span class="p">(</span><span class="n">alphas</span><span class="p">)</span>
+
+<span class="n">x0</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">choice</span><span class="p">([</span><span class="o">-</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">],</span> <span class="mi">20000</span><span class="p">)</span> <span class="o">+</span> <span class="mf">0.3</span> <span class="o">*</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="mi">20000</span><span class="p">)</span>     <span class="c1"># the data</span>
+
+<span class="c1"># forward: structure dissolves into noise</span>
+<span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">99</span><span class="p">,</span> <span class="mi">199</span><span class="p">):</span>
+    <span class="n">xt</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">x0</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">x0</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">t</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">]),</span> <span class="mi">3</span><span class="p">),</span> <span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">xt</span><span class="o">.</span><span class="n">std</span><span class="p">()),</span> <span class="mi">2</span><span class="p">))</span>
+<span class="c1"># 1   1.0    2.02      still two clusters</span>
+<span class="c1"># 100 0.283  1.37</span>
+<span class="c1"># 200 0.006  1.01      indistinguishable from standard noise</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">eps_star</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">t</span><span class="p">):</span>                    <span class="c1"># exact noise predictor for this two-cluster data</span>
+    <span class="n">a</span><span class="p">,</span> <span class="n">var</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">]),</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">]</span> <span class="o">*</span> <span class="mf">0.09</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span>
+    <span class="n">logw</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="o">-</span><span class="p">(</span><span class="n">x</span> <span class="o">-</span> <span class="n">a</span> <span class="o">*</span> <span class="n">m</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">var</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="p">(</span><span class="o">-</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)])</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">logw</span> <span class="o">-</span> <span class="n">logw</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="mi">0</span><span class="p">));</span> <span class="n">w</span> <span class="o">/=</span> <span class="n">w</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">w</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">x</span> <span class="o">-</span> <span class="n">a</span> <span class="o">*</span> <span class="n">m</span><span class="p">)</span> <span class="o">/</span> <span class="n">var</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">m</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">((</span><span class="o">-</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)))</span>
+    <span class="k">return</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">score</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">ddpm</span><span class="p">(</span><span class="n">n</span><span class="p">):</span>                           <span class="c1"># reverse: one small denoising step at a time</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">n</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">T</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">):</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="p">(</span><span class="n">x</span> <span class="o">-</span> <span class="n">betas</span><span class="p">[</span><span class="n">t</span><span class="p">]</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">eps_star</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">t</span><span class="p">))</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">alphas</span><span class="p">[</span><span class="n">t</span><span class="p">])</span>
+        <span class="k">if</span> <span class="n">t</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">x</span> <span class="o">+=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">betas</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">n</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">x</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">ddim</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">steps</span><span class="p">):</span>                    <span class="c1"># deterministic, with skipped steps</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">n</span><span class="p">)</span>
+    <span class="n">ts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="n">T</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">steps</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">()</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">ts</span><span class="p">):</span>
+        <span class="n">eps</span> <span class="o">=</span> <span class="n">eps_star</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span>
+        <span class="n">x0_hat</span> <span class="o">=</span> <span class="p">(</span><span class="n">x</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span> <span class="o">*</span> <span class="n">eps</span><span class="p">)</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">abar</span><span class="p">[</span><span class="n">t</span><span class="p">])</span>
+        <span class="n">prev</span> <span class="o">=</span> <span class="n">abar</span><span class="p">[</span><span class="n">ts</span><span class="p">[</span><span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]]</span> <span class="k">if</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">ts</span><span class="p">)</span> <span class="k">else</span> <span class="mf">1.0</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">prev</span><span class="p">)</span> <span class="o">*</span> <span class="n">x0_hat</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">prev</span><span class="p">)</span> <span class="o">*</span> <span class="n">eps</span>
+    <span class="k">return</span> <span class="n">x</span>
+
+<span class="n">near</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">((</span><span class="n">np</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">x</span> <span class="o">-</span> <span class="mi">2</span><span class="p">),</span> <span class="nb">abs</span><span class="p">(</span><span class="n">x</span> <span class="o">+</span> <span class="mi">2</span><span class="p">))</span> <span class="o">&lt;</span> <span class="mf">0.9</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()),</span> <span class="mi">3</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">near</span><span class="p">(</span><span class="n">x0</span><span class="p">),</span> <span class="n">near</span><span class="p">(</span><span class="n">ddpm</span><span class="p">(</span><span class="mi">20000</span><span class="p">)))</span>                       <span class="c1"># 0.997 0.996</span>
+<span class="nb">print</span><span class="p">([</span><span class="n">near</span><span class="p">(</span><span class="n">ddim</span><span class="p">(</span><span class="mi">20000</span><span class="p">,</span> <span class="n">s</span><span class="p">))</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">50</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">)])</span>    <span class="c1"># [0.997, 0.991, 0.882, 0.0]</span>
+</code></pre></div>
+
+<p>Starting from pure noise, 200 denoising steps put 99.6% of samples in a cluster, against 99.7% for real data, split evenly between the two. With the deterministic sampler, 10 steps is nearly as good, 4 steps is visibly worse, and 2 steps misses the clusters completely. That curve, quality against number of steps, is the central engineering trade-off of diffusion.</p>
+<p><strong>What a real system adds.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Denoising network</td>
+<td>A U-Net (convolutional, with skip connections) or a Diffusion Transformer (DiT) operating on patches</td>
+</tr>
+<tr>
+<td>Latent space</td>
+<td>A VAE compresses the image about 8× per side; diffusion runs on the small latent, and the VAE decodes at the end. This is latent diffusion</td>
+</tr>
+<tr>
+<td>Conditioning</td>
+<td>A text encoder turns the prompt into vectors the denoiser attends to through cross-attention</td>
+</tr>
+<tr>
+<td>Classifier-free guidance</td>
+<td>Run the denoiser with and without the prompt and extrapolate toward the prompted result; higher guidance follows the prompt more closely at some cost to variety</td>
+</tr>
+<tr>
+<td>Noise schedule and sampler</td>
+<td>Choose how noise levels are spaced and how to step between them</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Variants.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DDPM</td>
+<td>The original formulation: many stochastic steps</td>
+</tr>
+<tr>
+<td>DDIM</td>
+<td>Deterministic sampling that can skip steps</td>
+</tr>
+<tr>
+<td>Score-based models</td>
+<td>The same thing viewed as learning the gradient of log-density and solving a differential equation</td>
+</tr>
+<tr>
+<td>Latent diffusion</td>
+<td>Diffuse in a compressed latent space; made high resolution affordable</td>
+</tr>
+<tr>
+<td>Flow matching, rectified flow</td>
+<td>Learn a velocity along a straight path from noise to data; fewer steps, simpler training. Common in current image and video models</td>
+</tr>
+<tr>
+<td>Consistency and distilled models</td>
+<td>Train a student to jump to the result in 1 to 4 steps (see Distilled models in Part 3)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Diffusion against other generators.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>GAN</th>
+<th>VAE</th>
+<th>Diffusion</th>
+<th>Autoregressive Transformer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Training</td>
+<td>Unstable, adversarial</td>
+<td>Stable</td>
+<td>Stable</td>
+<td>Stable</td>
+</tr>
+<tr>
+<td>Sample quality</td>
+<td>High</td>
+<td>Blurry</td>
+<td>Highest for images</td>
+<td>Highest for text</td>
+</tr>
+<tr>
+<td>Coverage of the data</td>
+<td>Can drop modes</td>
+<td>Good</td>
+<td>Good</td>
+<td>Good</td>
+</tr>
+<tr>
+<td>Sampling cost</td>
+<td>One pass</td>
+<td>One pass</td>
+<td>Many passes</td>
+<td>One pass per token</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Applications.</strong> Text-to-image, image editing and inpainting, super-resolution, text-to-video, audio and speech synthesis, molecule and protein structure generation, synthetic data, robot action policies.</p>
+<p><strong>Evaluation.</strong> FID (distance between feature statistics of generated and real images; lower is better), CLIPScore (agreement between image and prompt), and human preference. None captures everything, as with the text metrics in Part 3.</p>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Slow sampling: tens of network passes per image. Fix with better samplers, fewer steps and distillation.</li>
+<li>Prompt adherence: counts, spatial relations and text inside images remain weak spots.</li>
+<li>Memorisation: a model can reproduce training images, which raises copyright and privacy risk.</li>
+<li>Misuse: realistic fakes. Deployed systems add input and output filters, watermarking and provenance metadata.</li>
+</ul>
+<p><strong>When not to use it.</strong> Discrete outputs such as text and code, where autoregressive models lead; and hard real-time generation, unless a distilled few-step model is good enough.</p>
 <div class="pager"><span><a href="classical-ml.html">← 1 · Classical ML</a></span><span><a href="llm-system-design.html">3 · LLMs & system design →</a></span></div>
 <footer>Last updated 26 November 2026.</footer>
 </main>

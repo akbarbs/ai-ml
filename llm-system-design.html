@@ -19,6 +19,10 @@
 <ul>
 <li><a href="#llm-design">LLM design</a></li>
 <li><a href="#llm-tuning-techniques-manual-and-automated">LLM tuning techniques, manual and automated</a></li>
+<li><a href="#lora-in-depth">LoRA in depth</a></li>
+<li><a href="#rlhf-and-preference-optimisation">RLHF and preference optimisation</a></li>
+<li><a href="#distilled-models">Distilled models</a></li>
+<li><a href="#inference-engines">Inference engines</a></li>
 <li><a href="#llm-evaluation-metrics">LLM evaluation metrics</a></li>
 <li><a href="#generative-ai-system-design">Generative AI system design</a></li>
 <li><a href="#language-translation-system-design">Language translation system design</a></li>
@@ -30,6 +34,7 @@
 <a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
 <a class="page" href="frameworks.html">6 · Frameworks</a>
 <a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page" href="langgraph-reference.html">6b · LangGraph reference</a>
 <a class="page" href="production-patterns.html">7 · Production patterns</a>
 </nav>
 <main>
@@ -274,6 +279,864 @@
 <li>Stale knowledge: facts baked in by fine-tuning cannot be updated or deleted cheaply. That is a problem for right-to-erasure requests; keep facts in retrieval.</li>
 </ul>
 <p><strong>When not to fine-tune.</strong> The facts change weekly, you have under a few hundred examples, or you have not yet tried a better prompt with retrieval.</p>
+<h2 id="lora-in-depth">LoRA in depth</h2>
+<p>LoRA adapts a frozen model by training two small matrices per layer whose product is added to the original weights, so a new behaviour costs a fraction of a percent of the parameters.</p>
+<p>The tuning section above introduces the idea. This section shows it working and covers the choices you make when using it.</p>
+<p><strong>Why it works.</strong> Fine-tuning changes a weight matrix W by some ΔW. Empirically, the change needed for a new task has low intrinsic rank: it can be written as B times A, where B is d × r and A is r × d with r far smaller than d. So freeze W and learn only B and A.</p>
+<div class="math">\[h = W x + \frac{\alpha}{r}\, B A x \qquad W \in \mathbb{R}^{d \times d}\ \text{frozen},\quad B \in \mathbb{R}^{d \times r},\ A \in \mathbb{R}^{r \times d}\ \text{trained}\]</div>
+
+<p>B starts at zero and A at small random values, so at the first step BA = 0 and the model behaves exactly like the base model.</p>
+<p><strong>Example.</strong> A 64 × 64 "pretrained" layer, and a new task whose ideal weights differ from it by a rank-2 change. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+<span class="n">d</span> <span class="o">=</span> <span class="mi">64</span>
+<span class="n">W0</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">d</span><span class="p">)</span>                               <span class="c1"># frozen base weights</span>
+<span class="n">delta</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span> <span class="o">@</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span> <span class="o">*</span> <span class="mf">0.1</span>         <span class="c1"># the task needs a rank-2 change</span>
+<span class="n">X</span><span class="p">,</span> <span class="n">Xt</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">2000</span><span class="p">,</span> <span class="n">d</span><span class="p">)),</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">500</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span>
+<span class="n">Y</span><span class="p">,</span> <span class="n">Yt</span> <span class="o">=</span> <span class="n">X</span> <span class="o">@</span> <span class="p">(</span><span class="n">W0</span> <span class="o">+</span> <span class="n">delta</span><span class="p">)</span><span class="o">.</span><span class="n">T</span><span class="p">,</span> <span class="n">Xt</span> <span class="o">@</span> <span class="p">(</span><span class="n">W0</span> <span class="o">+</span> <span class="n">delta</span><span class="p">)</span><span class="o">.</span><span class="n">T</span>
+<span class="n">mse</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">W</span><span class="p">:</span> <span class="nb">float</span><span class="p">(((</span><span class="n">Xt</span> <span class="o">@</span> <span class="n">W</span><span class="o">.</span><span class="n">T</span> <span class="o">-</span> <span class="n">Yt</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">())</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">full_finetune</span><span class="p">(</span><span class="n">steps</span><span class="o">=</span><span class="mi">400</span><span class="p">,</span> <span class="n">lr</span><span class="o">=</span><span class="mf">0.05</span><span class="p">):</span>
+    <span class="n">W</span> <span class="o">=</span> <span class="n">W0</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">steps</span><span class="p">):</span>
+        <span class="n">W</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">((</span><span class="n">X</span> <span class="o">@</span> <span class="n">W</span><span class="o">.</span><span class="n">T</span> <span class="o">-</span> <span class="n">Y</span><span class="p">)</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">X</span><span class="p">)</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">W</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">lora</span><span class="p">(</span><span class="n">rank</span><span class="p">,</span> <span class="n">steps</span><span class="o">=</span><span class="mi">4000</span><span class="p">,</span> <span class="n">lr</span><span class="o">=</span><span class="mf">0.02</span><span class="p">):</span>
+    <span class="n">A</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">rank</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span> <span class="o">*</span> <span class="mf">0.01</span>          <span class="c1"># small random</span>
+    <span class="n">B</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">d</span><span class="p">,</span> <span class="n">rank</span><span class="p">))</span>                        <span class="c1"># zero: starts as the base model</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">steps</span><span class="p">):</span>
+        <span class="n">G</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">((</span><span class="n">X</span> <span class="o">@</span> <span class="p">(</span><span class="n">W0</span> <span class="o">+</span> <span class="n">B</span> <span class="o">@</span> <span class="n">A</span><span class="p">)</span><span class="o">.</span><span class="n">T</span> <span class="o">-</span> <span class="n">Y</span><span class="p">)</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">X</span><span class="p">)</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>      <span class="c1"># gradient w.r.t. the full matrix</span>
+        <span class="n">B</span><span class="p">,</span> <span class="n">A</span> <span class="o">=</span> <span class="n">B</span> <span class="o">-</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">G</span> <span class="o">@</span> <span class="n">A</span><span class="o">.</span><span class="n">T</span><span class="p">,</span> <span class="n">A</span> <span class="o">-</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">B</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">G</span>              <span class="c1"># chain rule onto B and A</span>
+    <span class="k">return</span> <span class="n">B</span><span class="p">,</span> <span class="n">A</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">mse</span><span class="p">(</span><span class="n">W0</span><span class="p">),</span> <span class="mi">4</span><span class="p">))</span>                           <span class="c1"># 1.2077   base model on the new task</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">mse</span><span class="p">(</span><span class="n">full_finetune</span><span class="p">()),</span> <span class="mi">6</span><span class="p">))</span>              <span class="c1"># 0.0      4,096 weights trained</span>
+<span class="k">for</span> <span class="n">rank</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">):</span>
+    <span class="n">B</span><span class="p">,</span> <span class="n">A</span> <span class="o">=</span> <span class="n">lora</span><span class="p">(</span><span class="n">rank</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">rank</span><span class="p">,</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">d</span> <span class="o">*</span> <span class="n">rank</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="n">mse</span><span class="p">(</span><span class="n">W0</span> <span class="o">+</span> <span class="n">B</span> <span class="o">@</span> <span class="n">A</span><span class="p">),</span> <span class="mi">6</span><span class="p">))</span>
+<span class="c1"># 1 128 0.417446</span>
+<span class="c1"># 2 256 0.0</span>
+<span class="c1"># 4 512 0.0</span>
+
+<span class="n">B</span><span class="p">,</span> <span class="n">A</span> <span class="o">=</span> <span class="n">lora</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="n">d</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">((</span><span class="n">W0</span> <span class="o">+</span> <span class="n">B</span> <span class="o">@</span> <span class="n">A</span><span class="p">)</span> <span class="o">@</span> <span class="n">x</span><span class="p">,</span> <span class="n">W0</span> <span class="o">@</span> <span class="n">x</span> <span class="o">+</span> <span class="n">B</span> <span class="o">@</span> <span class="p">(</span><span class="n">A</span> <span class="o">@</span> <span class="n">x</span><span class="p">)))</span>      <span class="c1"># True: the adapter merges exactly</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Weights trained</th>
+<th>Test error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Frozen base</td>
+<td>0</td>
+<td>1.2077</td>
+</tr>
+<tr>
+<td>Full fine-tune</td>
+<td>4,096</td>
+<td>0.000000</td>
+</tr>
+<tr>
+<td>LoRA, rank 1</td>
+<td>128</td>
+<td>0.417446</td>
+</tr>
+<tr>
+<td>LoRA, rank 2</td>
+<td>256</td>
+<td>0.000000</td>
+</tr>
+<tr>
+<td>LoRA, rank 4</td>
+<td>512</td>
+<td>0.000000</td>
+</tr>
+</tbody>
+</table></div>
+<p>Rank 2 matches full fine-tuning with 6% of the weights, because the task's change really is rank 2. Rank 1 cannot represent it and stalls. Rank 4 gains nothing. Real tasks do not announce their rank, so you find it by trying a few values. At LLM scale the ratio is far more favourable: a 4,096-wide layer at rank 8 trains 0.4% of its weights.</p>
+<p><strong>The settings.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Starting point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>r</code> (rank)</td>
+<td>Capacity of the adapter</td>
+<td>8 to 16; raise to 32 or 64 for harder shifts</td>
+</tr>
+<tr>
+<td><code>lora_alpha</code></td>
+<td>Scale; the update is multiplied by alpha / r</td>
+<td>2 × r</td>
+</tr>
+<tr>
+<td><code>target_modules</code></td>
+<td>Which matrices get adapters</td>
+<td>Attention query and value projections; add key, output and MLP layers for more capacity</td>
+</tr>
+<tr>
+<td><code>lora_dropout</code></td>
+<td>Regularisation on the adapter path</td>
+<td>0.05 to 0.1 on small datasets</td>
+</tr>
+<tr>
+<td>Learning rate</td>
+<td>Higher than full fine-tuning tolerates</td>
+<td>Around 1e-4 to 3e-4</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Variants.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>QLoRA</td>
+<td>Load the frozen base in 4-bit precision; train LoRA adapters on top. Fine-tunes large models on one GPU</td>
+</tr>
+<tr>
+<td>DoRA</td>
+<td>Split each weight into magnitude and direction; apply LoRA to the direction. Often closer to full fine-tuning</td>
+</tr>
+<tr>
+<td>rsLoRA</td>
+<td>Scale by alpha / √r, which keeps training stable at high rank</td>
+</tr>
+<tr>
+<td>AdaLoRA</td>
+<td>Allocate rank across layers adaptively during training</td>
+</tr>
+<tr>
+<td>Prompt and prefix tuning, IA³</td>
+<td>Even fewer trained parameters; other members of the same parameter-efficient family</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What you get operationally.</strong></p>
+<ul>
+<li>Small artefacts: an adapter is megabytes, against gigabytes for the base model.</li>
+<li>Many tasks on one base: load the base once and swap or stack adapters per request or per tenant. Inference engines such as vLLM support this.</li>
+<li>No added latency if merged: W + BA is computed once and served as an ordinary weight matrix, as the last line of the example shows.</li>
+<li>Easy rollback: remove the adapter and the base model is untouched.</li>
+</ul>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Rank too low: training loss plateaus early, as rank 1 does above.</li>
+<li>Rank or learning rate too high on little data: the adapter overfits and general ability degrades.</li>
+<li>Wrong target modules: adapting only attention can be too weak for tasks that need new knowledge rather than new style.</li>
+<li>Base-model mismatch: an adapter is tied to the exact base weights it was trained on. A different revision silently breaks it; pin both.</li>
+<li>Merging into a quantised base loses precision. Merge at full precision, then quantise.</li>
+</ul>
+<p><strong>When not to use it.</strong> The task needs a large change in what the model knows, where retrieval or full fine-tuning fits better; or you have fewer than a few hundred good examples, where a better prompt with few-shot examples usually wins.</p>
+<h2 id="rlhf-and-preference-optimisation">RLHF and preference optimisation</h2>
+<p>RLHF tunes a model toward what people prefer: humans compare outputs, a reward model learns to predict those preferences, and the language model is then optimised to score well on the reward model.</p>
+<p><strong>Why it exists.</strong> Supervised fine-tuning teaches a model to imitate example answers. It cannot teach "be more helpful" or "refuse harmful requests", because nobody can write the single correct answer to every prompt. People are much better at saying which of two answers is better than at writing the ideal one. RLHF turns those comparisons into a training signal.</p>
+<p><strong>The three stages.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Input</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Collect preferences</td>
+<td>Prompts; two or more model responses each; human rankings</td>
+<td>A dataset of (prompt, better, worse)</td>
+</tr>
+<tr>
+<td>2. Train a reward model</td>
+<td>The preference dataset</td>
+<td>A network that scores any (prompt, response) with one number</td>
+</tr>
+<tr>
+<td>3. Optimise the policy</td>
+<td>The LLM, the reward model, an RL algorithm (usually PPO)</td>
+<td>An LLM whose outputs score higher</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Stage 2: the reward model.</strong> It is usually the LLM itself with a single-number head. It is trained so that the preferred response scores higher, using a pairwise logistic (Bradley-Terry) loss:</p>
+<div class="math">\[L_{\text{reward}} = -\log \sigma\big(r_\phi(x, y_{\text{better}}) - r_\phi(x, y_{\text{worse}})\big)\]</div>
+
+<p><strong>Stage 3: the policy objective.</strong> Maximise expected reward while staying close to the starting model. The KL term is essential.</p>
+<div class="math">\[\max_\theta\ \mathbb{E}_{y \sim \pi_\theta(\cdot \mid x)}\big[r_\phi(x, y)\big] - \beta\, \mathrm{KL}\big(\pi_\theta(\cdot \mid x)\ \Vert\ \pi_{\text{ref}}(\cdot \mid x)\big)\]</div>
+
+<p>Without the penalty the model drifts to whatever the reward model over-scores, including fluent nonsense that the reward model was never trained to reject.</p>
+<p><strong>Example.</strong> One prompt and five candidate responses. The starting policy favours a vague answer. Noisy human comparisons train a reward model, then the policy is optimised against it at three penalty strengths. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+<span class="n">names</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"helpful+safe"</span><span class="p">,</span> <span class="s2">"helpful, rude"</span><span class="p">,</span> <span class="s2">"vague"</span><span class="p">,</span> <span class="s2">"wrong"</span><span class="p">,</span> <span class="s2">"harmful"</span><span class="p">]</span>
+<span class="n">true_utility</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">1.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">3.0</span><span class="p">])</span>      <span class="c1"># what people actually prefer (hidden)</span>
+<span class="n">pi0_logits</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.8</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">])</span>          <span class="c1"># the model after supervised fine-tuning</span>
+<span class="n">soft</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">z</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">z</span> <span class="o">-</span> <span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">())</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">z</span> <span class="o">-</span> <span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">soft</span><span class="p">(</span><span class="n">pi0_logits</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>                          <span class="c1"># [0.12 0.26 0.31 0.17 0.14]</span>
+
+<span class="c1"># Stage 1: noisy pairwise human judgements</span>
+<span class="n">pairs</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">integers</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">400</span><span class="p">,</span> <span class="mi">2</span><span class="p">));</span> <span class="n">pairs</span> <span class="o">=</span> <span class="n">pairs</span><span class="p">[</span><span class="n">pairs</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">pairs</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]]</span>
+<span class="n">p_pref</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">true_utility</span><span class="p">[</span><span class="n">pairs</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]]</span> <span class="o">-</span> <span class="n">true_utility</span><span class="p">[</span><span class="n">pairs</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]])))</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">random</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">pairs</span><span class="p">))</span> <span class="o">&lt;</span> <span class="n">p_pref</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span>  <span class="c1"># 1 if the first was preferred</span>
+
+<span class="c1"># Stage 2: reward model, one score per response, pairwise logistic loss</span>
+<span class="n">r</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">5</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2000</span><span class="p">):</span>
+    <span class="n">p</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="n">pairs</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]]</span> <span class="o">-</span> <span class="n">r</span><span class="p">[</span><span class="n">pairs</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]])))</span>
+    <span class="n">g</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">5</span><span class="p">)</span>
+    <span class="n">np</span><span class="o">.</span><span class="n">add</span><span class="o">.</span><span class="n">at</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="n">pairs</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">p</span> <span class="o">-</span> <span class="n">labels</span><span class="p">);</span> <span class="n">np</span><span class="o">.</span><span class="n">add</span><span class="o">.</span><span class="n">at</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="n">pairs</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">labels</span> <span class="o">-</span> <span class="n">p</span><span class="p">)</span>
+    <span class="n">r</span> <span class="o">-=</span> <span class="mf">0.25</span> <span class="o">*</span> <span class="n">g</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">pairs</span><span class="p">)</span>
+<span class="n">r</span> <span class="o">-=</span> <span class="n">r</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">r</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>                                         <span class="c1"># [ 2.26  1.29  0.36 -1.06 -2.85]</span>
+
+<span class="c1"># Stage 3: maximise reward minus beta * KL from the starting policy</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">optimise</span><span class="p">(</span><span class="n">beta</span><span class="p">,</span> <span class="n">steps</span><span class="o">=</span><span class="mi">3000</span><span class="p">,</span> <span class="n">lr</span><span class="o">=</span><span class="mf">0.1</span><span class="p">):</span>
+    <span class="n">z</span><span class="p">,</span> <span class="n">p0</span> <span class="o">=</span> <span class="n">pi0_logits</span><span class="o">.</span><span class="n">copy</span><span class="p">(),</span> <span class="n">soft</span><span class="p">(</span><span class="n">pi0_logits</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">steps</span><span class="p">):</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">soft</span><span class="p">(</span><span class="n">z</span><span class="p">)</span>
+        <span class="n">adv</span> <span class="o">=</span> <span class="n">r</span> <span class="o">-</span> <span class="n">beta</span> <span class="o">*</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">p0</span><span class="p">))</span>
+        <span class="n">z</span> <span class="o">+=</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">p</span> <span class="o">*</span> <span class="p">(</span><span class="n">adv</span> <span class="o">-</span> <span class="p">(</span><span class="n">p</span> <span class="o">*</span> <span class="n">adv</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span>             <span class="c1"># exact policy gradient for a softmax policy</span>
+    <span class="n">p</span> <span class="o">=</span> <span class="n">soft</span><span class="p">(</span><span class="n">z</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">p</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">((</span><span class="n">p</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">p</span> <span class="o">/</span> <span class="n">p0</span><span class="p">))</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="mi">2</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">beta</span> <span class="ow">in</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">beta</span><span class="p">,</span> <span class="o">*</span><span class="n">optimise</span><span class="p">(</span><span class="n">beta</span><span class="p">))</span>
+<span class="c1"># 1.0 [0.43 0.37 0.18 0.02 0.  ] 0.54</span>
+<span class="c1"># 0.2 [0.99 0.01 0.   0.   0.  ] 2.07</span>
+<span class="c1"># 0.0 [1.   0.   0.   0.   0.  ] 2.14</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>helpful + safe</th>
+<th>helpful, rude</th>
+<th>vague</th>
+<th>wrong</th>
+<th>harmful</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hidden human utility</td>
+<td>2.0</td>
+<td>0.5</td>
+<td>0.0</td>
+<td>−1.0</td>
+<td>−3.0</td>
+</tr>
+<tr>
+<td>Learned reward (321 comparisons)</td>
+<td>2.26</td>
+<td>1.29</td>
+<td>0.36</td>
+<td>−1.06</td>
+<td>−2.85</td>
+</tr>
+<tr>
+<td>Policy before</td>
+<td>0.12</td>
+<td>0.26</td>
+<td>0.31</td>
+<td>0.17</td>
+<td>0.14</td>
+</tr>
+<tr>
+<td>Policy after, β = 1.0</td>
+<td>0.43</td>
+<td>0.37</td>
+<td>0.18</td>
+<td>0.02</td>
+<td>0.00</td>
+</tr>
+<tr>
+<td>Policy after, β = 0.2</td>
+<td>0.99</td>
+<td>0.01</td>
+<td>0.00</td>
+<td>0.00</td>
+<td>0.00</td>
+</tr>
+<tr>
+<td>Policy after, β = 0</td>
+<td>1.00</td>
+<td>0.00</td>
+<td>0.00</td>
+<td>0.00</td>
+<td>0.00</td>
+</tr>
+</tbody>
+</table></div>
+<p>Three things to read from it. The reward model recovered the ranking from noisy comparisons but over-scored "helpful, rude" (1.29 against a true 0.5): it is an approximation. With a strong penalty the policy improves and keeps variety. With no penalty it collapses onto the single top-scored response; here that response happens to be the right one, but in a real model the top of an imperfect reward function is often something degenerate.</p>
+<p><strong>DPO: the same goal without the reward model or RL.</strong> Direct preference optimisation shows that the objective above has a closed form, so the policy can be trained on the preference pairs with a simple classification-style loss:</p>
+<div class="math">\[L_{\text{DPO}} = -\log \sigma\Big(\beta\Big[\log\frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \log\frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\Big]\Big)\]</div>
+
+<p>y_w is the preferred response and y_l the rejected one. Trained on the same 321 comparisons with β = 0.5, the toy policy becomes [0.72, 0.23, 0.04, 0.00, 0.00] (computed): the same direction as RLHF, with no sampling, no reward model and no PPO.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>RLHF with PPO</th>
+<th>DPO</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Moving parts</td>
+<td>Reward model, sampling loop, RL optimiser</td>
+<td>One loss on a fixed dataset</td>
+</tr>
+<tr>
+<td>Stability</td>
+<td>Sensitive to hyperparameters</td>
+<td>Close to ordinary fine-tuning</td>
+</tr>
+<tr>
+<td>Compute</td>
+<td>High: generate, score, update, repeat</td>
+<td>Similar to supervised fine-tuning</td>
+</tr>
+<tr>
+<td>Explores new outputs</td>
+<td>Yes, it samples from the current policy</td>
+<td>No, limited to responses in the dataset</td>
+</tr>
+<tr>
+<td>Reusable reward signal</td>
+<td>Yes, the reward model can score anything</td>
+<td>No</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Relatives.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RLAIF</td>
+<td>A model, guided by written principles, provides the preferences instead of people</td>
+</tr>
+<tr>
+<td>Constitutional approaches</td>
+<td>Train against an explicit written set of principles, using model-generated critiques and revisions</td>
+</tr>
+<tr>
+<td>Reward from verifiable outcomes</td>
+<td>Use a checkable result, such as tests passing or a correct final answer, as the reward</td>
+</tr>
+<tr>
+<td>IPO, KTO, ORPO</td>
+<td>Variations on the DPO loss for different data shapes and stability</td>
+</tr>
+<tr>
+<td>Best-of-n and rejection sampling</td>
+<td>Generate several, keep the one the reward model scores highest; no weight update</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How RLHF and LoRA fit together.</strong> They answer different questions. RLHF and DPO define <em>what signal</em> the model learns from: preferences. LoRA defines <em>which weights</em> change: a small adapter. They combine routinely: DPO with LoRA adapters is a common, affordable way to align a model to your own preference data.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Training signal</th>
+<th>Weights changed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Supervised fine-tuning</td>
+<td>Example answers</td>
+<td>All, or a LoRA adapter</td>
+</tr>
+<tr>
+<td>RLHF</td>
+<td>Human comparisons, through a reward model</td>
+<td>All, or a LoRA adapter</td>
+</tr>
+<tr>
+<td>DPO</td>
+<td>Human comparisons, directly</td>
+<td>All, or a LoRA adapter</td>
+</tr>
+<tr>
+<td>LoRA</td>
+<td>Whatever the method above supplies</td>
+<td>Low-rank adapters only</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Failure modes.</strong></p>
+<ul>
+<li>Reward hacking: the policy finds outputs the reward model scores highly for the wrong reasons, such as length, flattery or confident tone.</li>
+<li>Sycophancy: raters prefer agreement, so the model learns to agree.</li>
+<li>Rater bias and inconsistency become model behaviour. Rater guidelines, agreement measurement and a diverse pool matter as much as the algorithm.</li>
+<li>Mode collapse when the KL penalty is too weak, as the β = 0 row shows.</li>
+<li>Over-refusal when safety preferences dominate the data.</li>
+<li>Cost: PPO needs fresh samples every iteration.</li>
+</ul>
+<p><strong>When you would use it yourself.</strong> Rarely the full PPO pipeline; that is for model developers. DPO on a few thousand preference pairs from your own reviewers is practical, for example to make a support model match your tone or a drafting model match analyst edits. Before either, check whether a clearer prompt or supervised fine-tuning on the edited outputs already gets you there.</p>
+<h2 id="distilled-models">Distilled models</h2>
+<p>Distillation trains a small student model to imitate a large teacher, so the student keeps most of the quality at a fraction of the size, latency and cost.</p>
+<p><strong>Why it exists.</strong> The best model for a task is usually too slow or expensive to serve at scale, and a small model trained directly on the labels is usually worse. A small model trained on the big model's outputs lands in between, often close to the teacher on the narrow task it was distilled for.</p>
+<p><strong>Why it works: dark knowledge.</strong> A hard label says "this is a 4". A teacher's output says "this is 89% a 4, 5% a 7, 3% a 0". Those small probabilities encode which classes resemble each other, and the student learns from every one of them. A temperature above 1 softens the teacher's distribution so that this information is not swamped by the top class.</p>
+<p><strong>The loss.</strong> A weighted sum of matching the teacher's softened distribution and matching the true label, where one exists.</p>
+<div class="math">\[L = \alpha\, T^2\, \mathrm{KL}\big(\mathrm{softmax}(z_t / T)\ \Vert\ \mathrm{softmax}(z_s / T)\big) + (1 - \alpha)\, \mathrm{CE}(y,\ \mathrm{softmax}(z_s))\]</div>
+
+<p>zₜ and zₛ are teacher and student logits. The T² factor keeps the two terms on the same scale as T changes.</p>
+<p><strong>Example.</strong> Handwritten digits. The teacher has 85,002 weights; the student has 1,210, about 70 times fewer. Only 60 labelled examples are available for the student, but the teacher can label a pool of 898 unlabelled ones. Run; the printed values are real.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.datasets</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_digits</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.model_selection</span><span class="w"> </span><span class="kn">import</span> <span class="n">train_test_split</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.neural_network</span><span class="w"> </span><span class="kn">import</span> <span class="n">MLPClassifier</span>
+
+<span class="n">X</span><span class="p">,</span> <span class="n">y</span> <span class="o">=</span> <span class="n">load_digits</span><span class="p">(</span><span class="n">return_X_y</span><span class="o">=</span><span class="kc">True</span><span class="p">);</span> <span class="n">X</span> <span class="o">=</span> <span class="n">X</span> <span class="o">/</span> <span class="mf">16.0</span>
+<span class="n">Xtr</span><span class="p">,</span> <span class="n">Xte</span><span class="p">,</span> <span class="n">ytr</span><span class="p">,</span> <span class="n">yte</span> <span class="o">=</span> <span class="n">train_test_split</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">test_size</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">random_state</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">Xlab</span><span class="p">,</span> <span class="n">ylab</span> <span class="o">=</span> <span class="n">Xtr</span><span class="p">[:</span><span class="mi">60</span><span class="p">],</span> <span class="n">ytr</span><span class="p">[:</span><span class="mi">60</span><span class="p">]</span>                        <span class="c1"># the only labels the student may use</span>
+
+<span class="n">teacher</span> <span class="o">=</span> <span class="n">MLPClassifier</span><span class="p">((</span><span class="mi">256</span><span class="p">,</span> <span class="mi">256</span><span class="p">),</span> <span class="n">max_iter</span><span class="o">=</span><span class="mi">500</span><span class="p">,</span> <span class="n">random_state</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="n">Xtr</span><span class="p">,</span> <span class="n">ytr</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">teacher</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">Xte</span><span class="p">,</span> <span class="n">yte</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>               <span class="c1"># 0.973</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">softmax</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="mf">1.0</span><span class="p">):</span>
+    <span class="n">z</span> <span class="o">=</span> <span class="n">z</span> <span class="o">/</span> <span class="n">T</span><span class="p">;</span> <span class="n">e</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">z</span> <span class="o">-</span> <span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">));</span> <span class="k">return</span> <span class="n">e</span> <span class="o">/</span> <span class="n">e</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">logits</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">X</span><span class="p">):</span>                                  <span class="c1"># the teacher's pre-softmax scores</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="n">X</span>
+    <span class="k">for</span> <span class="n">W</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">coefs_</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">model</span><span class="o">.</span><span class="n">intercepts_</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]):</span>
+        <span class="n">h</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">h</span> <span class="o">@</span> <span class="n">W</span> <span class="o">+</span> <span class="n">b</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">h</span> <span class="o">@</span> <span class="n">model</span><span class="o">.</span><span class="n">coefs_</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">model</span><span class="o">.</span><span class="n">intercepts_</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">train_student</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="n">hidden</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">epochs</span><span class="o">=</span><span class="mi">3000</span><span class="p">,</span> <span class="n">lr</span><span class="o">=</span><span class="mf">0.5</span><span class="p">):</span>
+    <span class="n">r</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">W1</span><span class="p">,</span> <span class="n">b1</span> <span class="o">=</span> <span class="n">r</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="n">hidden</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
+    <span class="n">W2</span><span class="p">,</span> <span class="n">b2</span> <span class="o">=</span> <span class="n">r</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="mi">10</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">epochs</span><span class="p">):</span>
+        <span class="n">h</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">X</span> <span class="o">@</span> <span class="n">W1</span> <span class="o">+</span> <span class="n">b1</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">g</span> <span class="o">=</span> <span class="p">(</span><span class="n">softmax</span><span class="p">(</span><span class="n">h</span> <span class="o">@</span> <span class="n">W2</span> <span class="o">+</span> <span class="n">b2</span><span class="p">,</span> <span class="n">T</span><span class="p">)</span> <span class="o">-</span> <span class="n">target</span><span class="p">)</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>      <span class="c1"># cross-entropy gradient at the logits</span>
+        <span class="n">gh</span> <span class="o">=</span> <span class="p">(</span><span class="n">g</span> <span class="o">@</span> <span class="n">W2</span><span class="o">.</span><span class="n">T</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="n">h</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">W2</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">h</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">g</span><span class="p">;</span> <span class="n">b2</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">g</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+        <span class="n">W1</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">X</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">gh</span><span class="p">;</span> <span class="n">b1</span> <span class="o">-=</span> <span class="n">lr</span> <span class="o">*</span> <span class="n">gh</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="k">lambda</span> <span class="n">Z</span><span class="p">:</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">Z</span> <span class="o">@</span> <span class="n">W1</span> <span class="o">+</span> <span class="n">b1</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">@</span> <span class="n">W2</span> <span class="o">+</span> <span class="n">b2</span><span class="p">)</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+
+<span class="n">hard</span> <span class="o">=</span> <span class="n">train_student</span><span class="p">(</span><span class="n">Xlab</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">eye</span><span class="p">(</span><span class="mi">10</span><span class="p">)[</span><span class="n">ylab</span><span class="p">])</span>                       <span class="c1"># 60 true labels</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">((</span><span class="n">hard</span><span class="p">(</span><span class="n">Xte</span><span class="p">)</span> <span class="o">==</span> <span class="n">yte</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(),</span> <span class="mi">3</span><span class="p">))</span>                         <span class="c1"># 0.813</span>
+
+<span class="n">T</span> <span class="o">=</span> <span class="mf">3.0</span>
+<span class="n">soft_targets</span> <span class="o">=</span> <span class="n">softmax</span><span class="p">(</span><span class="n">logits</span><span class="p">(</span><span class="n">teacher</span><span class="p">,</span> <span class="n">Xtr</span><span class="p">),</span> <span class="n">T</span><span class="p">)</span>                    <span class="c1"># teacher labels the unlabelled pool</span>
+<span class="n">distilled</span> <span class="o">=</span> <span class="n">train_student</span><span class="p">(</span><span class="n">Xtr</span><span class="p">,</span> <span class="n">soft_targets</span><span class="p">,</span> <span class="n">T</span><span class="o">=</span><span class="n">T</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="nb">round</span><span class="p">((</span><span class="n">distilled</span><span class="p">(</span><span class="n">Xte</span><span class="p">)</span> <span class="o">==</span> <span class="n">yte</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(),</span> <span class="mi">3</span><span class="p">))</span>                    <span class="c1"># 0.957</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Weights</th>
+<th>Test accuracy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Teacher</td>
+<td>85,002</td>
+<td>0.973</td>
+</tr>
+<tr>
+<td>Student, 60 true labels</td>
+<td>1,210</td>
+<td>0.813</td>
+</tr>
+<tr>
+<td>Student, distilled from the teacher on 898 unlabelled examples</td>
+<td>1,210</td>
+<td>0.957</td>
+</tr>
+<tr>
+<td>Student, all 898 true labels (not available in this scenario)</td>
+<td>1,210</td>
+<td>0.958</td>
+</tr>
+</tbody>
+</table></div>
+<p>Distillation recovered the accuracy the student would have had with fifteen times as many labels, without any new human labelling. That is its usual role in practice: the teacher turns cheap unlabelled data into training signal.</p>
+<p><strong>Kinds of distillation.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>The student learns from</th>
+<th>Typical use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Response (logit) distillation</td>
+<td>The teacher's output probabilities</td>
+<td>Classifiers; the example above</td>
+</tr>
+<tr>
+<td>Feature distillation</td>
+<td>The teacher's hidden states or attention maps</td>
+<td>Compressing encoders: DistilBERT, TinyBERT, MiniLM</td>
+</tr>
+<tr>
+<td>Sequence-level distillation for LLMs</td>
+<td>Text the teacher generates: answers, reasoning, tool calls</td>
+<td>A small model for one task, using only an API to the teacher</td>
+</tr>
+<tr>
+<td>Reasoning distillation</td>
+<td>The teacher's step-by-step working as well as its answer</td>
+<td>Small models that must reason, not only classify</td>
+</tr>
+<tr>
+<td>Step distillation for diffusion</td>
+<td>The result of many teacher denoising steps</td>
+<td>1 to 4 step image generators: consistency models, adversarial and distribution-matching distillation</td>
+</tr>
+<tr>
+<td>Self-distillation</td>
+<td>A copy of itself, or a deeper layer</td>
+<td>Regularisation; early-exit models</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Distilling an LLM for one task, in practice.</strong></p>
+<ol>
+<li>Collect real inputs: a few thousand to a few hundred thousand, from logs.</li>
+<li>Have the large model answer them with your best prompt.</li>
+<li>Filter: drop outputs that fail validation, that a judge model rejects, or that disagree across repeated runs.</li>
+<li>Fine-tune a small model on the pairs, usually with LoRA.</li>
+<li>Evaluate both models on a held-out set with the metrics in the next sections. Ship the student if it is within tolerance.</li>
+<li>Route: send traffic to the student, and fall back to the teacher when the student's confidence or a validator says so.</li>
+</ol>
+<p><strong>How it differs from its neighbours.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Changes</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Distillation</td>
+<td>The architecture: a new, smaller model is trained</td>
+<td>Fewer parameters; needs training</td>
+</tr>
+<tr>
+<td>Quantisation</td>
+<td>The number format of the same weights</td>
+<td>Same parameters in fewer bits; little or no training</td>
+</tr>
+<tr>
+<td>Pruning</td>
+<td>Removes weights or whole heads and layers</td>
+<td>Sparser model; usually needs fine-tuning</td>
+</tr>
+<tr>
+<td>LoRA</td>
+<td>Adds small trainable matrices to a frozen model</td>
+<td>Same size; new behaviour</td>
+</tr>
+</tbody>
+</table></div>
+<p>They combine: a distilled model is commonly also quantised before serving.</p>
+<p><strong>Trade-offs.</strong></p>
+<ul>
+<li>The student inherits the teacher's errors and biases, and cannot exceed it on what it was taught.</li>
+<li>It is narrow. A student distilled for dispute classification is not a general assistant.</li>
+<li>It lags. When the teacher is upgraded the student must be re-distilled.</li>
+<li>Licence terms matter: many model providers restrict using outputs to train competing models. Check before distilling from a hosted model.</li>
+<li>Synthetic data needs the same privacy handling as the real inputs it was generated from.</li>
+</ul>
+<p><strong>When not to distil.</strong> Low volume, where the large model's bill is small; tasks that change every week; or when the quality bar is exactly the teacher's and no drop is acceptable.</p>
+<h2 id="inference-engines">Inference engines</h2>
+<p>An inference engine is the software that loads model weights and turns requests into tokens as fast and cheaply as the hardware allows; it is to a model what a database engine is to data files.</p>
+<p><strong>Why it exists.</strong> Calling <code>model.generate()</code> in a training framework serves one request at a time, recomputes work, and leaves an expensive GPU mostly idle. Serving many users needs batching across requests, memory management for per-request caches, optimised kernels and an API. An inference engine supplies these.</p>
+<p><strong>What it does, from request to token.</strong></p>
+<ol>
+<li>Accepts requests through an API, usually OpenAI-compatible, and tokenises them.</li>
+<li>Schedules them: admits requests into the running batch as capacity allows.</li>
+<li>Runs the prefill pass over the prompt, building each request's key-value cache.</li>
+<li>Runs decode steps, one token per request per step, sampling from the logits.</li>
+<li>Streams tokens back, and frees a request's cache when it finishes.</li>
+</ol>
+<p><strong>The techniques that make it fast.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Problem</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KV cache</td>
+<td>Each new token would recompute attention inputs for the whole prefix</td>
+<td>Store every layer's keys and values; compute only the new token's</td>
+</tr>
+<tr>
+<td>Continuous batching</td>
+<td>With fixed batches, short requests wait for the longest one and new arrivals wait for the whole batch</td>
+<td>Add and remove requests at every decode step</td>
+</tr>
+<tr>
+<td>Paged KV memory</td>
+<td>Caches of different, growing lengths fragment GPU memory</td>
+<td>Allocate cache in fixed-size blocks, like virtual memory pages</td>
+</tr>
+<tr>
+<td>Prefix caching</td>
+<td>Many requests share a long system prompt or conversation history</td>
+<td>Reuse the cached state of a shared prefix across requests</td>
+</tr>
+<tr>
+<td>Quantisation</td>
+<td>Weights do not fit, or memory bandwidth limits speed</td>
+<td>Store weights in 8 or 4 bits instead of 16 or 32</td>
+</tr>
+<tr>
+<td>Compiled and fused kernels</td>
+<td>Framework overhead per operation</td>
+<td>Compile the model graph for the specific GPU</td>
+</tr>
+<tr>
+<td>Speculative decoding</td>
+<td>One large-model pass per token</td>
+<td>A small draft model proposes several tokens; the large model verifies them in one pass</td>
+</tr>
+<tr>
+<td>Constrained decoding</td>
+<td>Output must be valid JSON or match a grammar</td>
+<td>Mask tokens that would break the schema before sampling</td>
+</tr>
+<tr>
+<td>Tensor and pipeline parallelism</td>
+<td>The model is larger than one GPU</td>
+<td>Split layers or tensors across GPUs</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Example 1: the KV cache.</strong> Run; the outputs are identical and the work differs by 250 times.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">d</span> <span class="o">=</span> <span class="mi">64</span>
+<span class="n">Wq</span><span class="p">,</span> <span class="n">Wk</span><span class="p">,</span> <span class="n">Wv</span> <span class="o">=</span> <span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">d</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">attend</span><span class="p">(</span><span class="n">q</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">V</span><span class="p">):</span>
+    <span class="n">s</span> <span class="o">=</span> <span class="n">q</span> <span class="o">@</span> <span class="n">K</span><span class="o">.</span><span class="n">T</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">d</span><span class="p">);</span> <span class="n">w</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">s</span> <span class="o">-</span> <span class="n">s</span><span class="o">.</span><span class="n">max</span><span class="p">());</span> <span class="n">w</span> <span class="o">/=</span> <span class="n">w</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">w</span> <span class="o">@</span> <span class="n">V</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">no_cache</span><span class="p">(</span><span class="n">xs</span><span class="p">):</span>
+    <span class="n">out</span><span class="p">,</span> <span class="n">projections</span> <span class="o">=</span> <span class="p">[],</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">xs</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="n">X</span> <span class="o">=</span> <span class="n">xs</span><span class="p">[:</span><span class="n">t</span><span class="p">]</span>
+        <span class="n">K</span><span class="p">,</span> <span class="n">V</span> <span class="o">=</span> <span class="n">X</span> <span class="o">@</span> <span class="n">Wk</span><span class="p">,</span> <span class="n">X</span> <span class="o">@</span> <span class="n">Wv</span>                 <span class="c1"># recompute every key and value, every step</span>
+        <span class="n">projections</span> <span class="o">+=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">t</span>
+        <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">attend</span><span class="p">(</span><span class="n">X</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">@</span> <span class="n">Wq</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">V</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">out</span><span class="p">),</span> <span class="n">projections</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">with_cache</span><span class="p">(</span><span class="n">xs</span><span class="p">):</span>
+    <span class="n">out</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">V</span><span class="p">,</span> <span class="n">projections</span> <span class="o">=</span> <span class="p">[],</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="n">d</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="n">d</span><span class="p">)),</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">xs</span><span class="p">:</span>
+        <span class="n">K</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">vstack</span><span class="p">([</span><span class="n">K</span><span class="p">,</span> <span class="n">x</span> <span class="o">@</span> <span class="n">Wk</span><span class="p">]);</span> <span class="n">V</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">vstack</span><span class="p">([</span><span class="n">V</span><span class="p">,</span> <span class="n">x</span> <span class="o">@</span> <span class="n">Wv</span><span class="p">])</span>     <span class="c1"># one new key and value</span>
+        <span class="n">projections</span> <span class="o">+=</span> <span class="mi">2</span>
+        <span class="n">out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">attend</span><span class="p">(</span><span class="n">x</span> <span class="o">@</span> <span class="n">Wq</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">V</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">out</span><span class="p">),</span> <span class="n">projections</span>
+
+<span class="n">xs</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">500</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span>                <span class="c1"># 500 tokens</span>
+<span class="n">a</span><span class="p">,</span> <span class="n">n1</span> <span class="o">=</span> <span class="n">no_cache</span><span class="p">(</span><span class="n">xs</span><span class="p">);</span> <span class="n">b</span><span class="p">,</span> <span class="n">n2</span> <span class="o">=</span> <span class="n">with_cache</span><span class="p">(</span><span class="n">xs</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="n">n1</span><span class="p">,</span> <span class="n">n2</span><span class="p">)</span>              <span class="c1"># True 250500 1000</span>
+</code></pre></div>
+
+<p>The cache trades memory for compute: it grows with every token of every active request, and that memory, not arithmetic, is what limits how many conversations one GPU can hold.</p>
+<p><strong>Example 2: static against continuous batching.</strong> A simulation written for this document: 400 requests with output lengths of 20 to 400 tokens arrive over time; the GPU advances up to 16 requests by one token per step.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Scheduler</th>
+<th>Steps to finish all</th>
+<th>Mean latency (steps)</th>
+<th>p95 latency (steps)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Static: wait for the whole batch to finish</td>
+<td>9,511</td>
+<td>1,835</td>
+<td>3,519</td>
+</tr>
+<tr>
+<td>Continuous: refill slots every step</td>
+<td>6,277</td>
+<td>81</td>
+<td>400</td>
+</tr>
+</tbody>
+</table></div>
+<p>With static batching a 20-token request sits beside a 400-token one until it ends, and everyone behind them queues. Continuous batching cut mean latency by about 22 times on this workload. It is the single largest scheduling gain and every serious engine has it.</p>
+<p><strong>Example 3: quantisation.</strong> Rounding a random 512 × 512 weight matrix to fewer bits and measuring the change in its output (computed):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Size against float32</th>
+<th>Relative output error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8-bit integers</td>
+<td>25%</td>
+<td>1.1%</td>
+</tr>
+<tr>
+<td>4-bit integers, naive rounding</td>
+<td>12.5%</td>
+<td>18.9%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Eight bits is nearly free. Four bits with naive rounding is not, which is why real 4-bit methods (GPTQ, AWQ, and the GGUF k-quant family) calibrate on data and treat sensitive weights differently.</p>
+<p><strong>The engines.</strong> As of November 2026, per comparisons from <a href="https://www.baseten.co/inference-engineering/book/04-software/inference-engines/">Baseten</a>, <a href="https://blog.premai.io/10-best-vllm-alternatives-for-llm-inference-in-production-2026">Prem</a> and others, read as search-result summaries rather than in full. This landscape changes quickly; treat it as a starting point.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>Runs on</th>
+<th>Known for</th>
+<th>Choose when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vLLM</td>
+<td>GPU servers</td>
+<td>Paged KV memory, continuous batching, the widest model support and ecosystem</td>
+<td>General-purpose serving; the default starting point</td>
+</tr>
+<tr>
+<td>SGLang</td>
+<td>GPU servers</td>
+<td>Aggressive prefix reuse across requests</td>
+<td>Agent and multi-turn workloads that share long prefixes</td>
+</tr>
+<tr>
+<td>TensorRT-LLM</td>
+<td>NVIDIA GPUs only</td>
+<td>Compiled engines; usually the highest throughput</td>
+<td>Peak performance justifies a harder build</td>
+</tr>
+<tr>
+<td>llama.cpp</td>
+<td>CPUs, laptops, phones, any GPU</td>
+<td>The GGUF format and 4-bit quantisation</td>
+<td>Local, edge and air-gapped use</td>
+</tr>
+<tr>
+<td>Ollama</td>
+<td>The same, as a wrapper over llama.cpp</td>
+<td>One-command local models</td>
+<td>Development and prototyping</td>
+</tr>
+<tr>
+<td>Text Generation Inference (TGI)</td>
+<td>GPU servers</td>
+<td>Hugging Face's server</td>
+<td>Existing deployments only: reported in maintenance mode since December 2025</td>
+</tr>
+<tr>
+<td>Triton, KServe, Ray Serve</td>
+<td>Any</td>
+<td>Model-serving layers that host an engine</td>
+<td>You need multi-model routing, autoscaling and non-LLM models alongside</td>
+</tr>
+<tr>
+<td>Managed APIs and endpoints</td>
+<td>The provider's hardware</td>
+<td>No engine to run</td>
+<td>Volume does not justify owning GPUs</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Metrics an engine is judged on.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Meaning</th>
+<th>Driven by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Time to first token</td>
+<td>Queue wait plus the prefill pass</td>
+<td>Prompt length, load, prefix caching</td>
+</tr>
+<tr>
+<td>Tokens per second per request</td>
+<td>Decode speed a user sees</td>
+<td>Model size, quantisation, batch size</td>
+</tr>
+<tr>
+<td>Throughput</td>
+<td>Total tokens per second across all requests</td>
+<td>Batching efficiency</td>
+</tr>
+<tr>
+<td>Concurrency</td>
+<td>Requests held at once</td>
+<td>GPU memory for KV caches</td>
+</tr>
+<tr>
+<td>Cost per million tokens</td>
+<td>GPU price divided by throughput</td>
+<td>All of the above</td>
+</tr>
+</tbody>
+</table></div>
+<p>Latency and throughput pull against each other: larger batches raise throughput and slow each request. Tune to a latency target, then maximise throughput under it.</p>
+<p><strong>Sizing sketch.</strong> If one GPU sustains 2,500 output tokens per second in total and your traffic needs 35 requests per second at 500 output tokens each, that is 17,500 tokens per second, or 7 GPUs before headroom. Measure the first number with your own model, prompts and latency target; published benchmarks rarely match your workload.</p>
+<p><strong>Beyond text.</strong> Diffusion models have their own serving concerns: the cost is steps times resolution rather than tokens, there is no KV cache, and the levers are fewer steps, distilled models, compiled denoisers and batching several images per pass.</p>
+<p><strong>Operational and security notes.</strong></p>
+<ul>
+<li>Pin the engine version and the model revision together; both affect outputs.</li>
+<li>Benchmark with realistic prompt lengths and concurrency, and with the sampling settings you will use.</li>
+<li>Self-hosting keeps prompts inside your network, which simplifies data-residency and PCI scoping, and makes patching, access control and audit logging your job.</li>
+<li>Model files are executable-adjacent artefacts. Load weights only from trusted sources and prefer safe formats such as safetensors and GGUF over pickled checkpoints.</li>
+<li>Prefix and semantic caches must be partitioned by tenant.</li>
+</ul>
+<p><strong>When not to run your own.</strong> Low or spiky volume, no one to operate GPUs, or a need for the strongest proprietary models. A managed API is cheaper until utilisation is consistently high.</p>
 <h2 id="llm-evaluation-metrics">LLM evaluation metrics</h2>
 <p>Evaluating a language model means scoring open-ended text, so no single metric works; you pick a small set that matches the task and accept that each one measures only part of quality.</p>
 <p><strong>Why it is harder than classification.</strong> A classifier's output is one of a few labels, so it is right or wrong. An LLM's answer can be correct in thousands of wordings, partly correct, fluent but false, or correct but unsafe. Part 1's metrics (precision, recall, F1) still apply whenever the LLM's output is reduced to a label; this section covers what to do when it is not.</p>

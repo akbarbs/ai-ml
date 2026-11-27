@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6b · LangGraph reference · AI/ML from First Principles</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">AI/ML from First Principles</a>
+<a class="page" href="index.html">Overview</a>
+<a class="page" href="classical-ml.html">1 · Classical ML</a>
+<a class="page" href="neural-networks.html">2 · Neural networks</a>
+<a class="page" href="llm-system-design.html">3 · LLMs & system design</a>
+<a class="page" href="rag.html">4 · RAG</a>
+<a class="page" href="agents-mcp.html">5 · Prompts, agents, MCP</a>
+<a class="page" href="frameworks.html">6 · Frameworks</a>
+<a class="page" href="langchain-reference.html">6a · LangChain reference</a>
+<a class="page on" href="langgraph-reference.html">6b · LangGraph reference</a>
+<div class="toc">
+<ul>
+<li><a href="#install-and-mental-model">Install and mental model</a></li>
+<li><a href="#state">State</a></li>
+<li><a href="#nodes-edges-send-and-command">Nodes, edges, Send and Command</a></li>
+<li><a href="#compile-and-run">Compile and run</a></li>
+<li><a href="#persistence">Persistence</a></li>
+<li><a href="#interrupts-and-human-in-the-loop">Interrupts and human-in-the-loop</a></li>
+<li><a href="#streaming">Streaming</a></li>
+<li><a href="#reliability">Reliability</a></li>
+<li><a href="#subgraphs-prebuilt-nodes-and-the-functional-api">Subgraphs, prebuilt nodes and the functional API</a></li>
+<li><a href="#use-cases">Use cases</a></li>
+<li><a href="#pitfalls-and-a-pre-production-checklist">Pitfalls and a pre-production checklist</a></li>
+</ul>
+</div>
+
+<a class="page" href="production-patterns.html">7 · Production patterns</a>
+</nav>
+<main>
+<h1 id="langgraph-reference-and-use-cases">LangGraph reference and use cases</h1>
+<p>The LangGraph Python API by component, with examples that were run, followed by the graph shapes that fit common problems.</p>
+<h2 id="install-and-mental-model">Install and mental model</h2>
+<p>LangGraph runs a program as a graph of functions that read and write one shared state, saving that state after every step.</p>
+<p><strong>How this page was checked.</strong> Every example here was run against <code>langgraph</code> 1.2.24 installed from PyPI in November 2026, with <code>langchain-core</code> 1.8.5. Outputs shown in comments are real. Signatures quoted were read from the installed package. No model API was called: nodes that would call an LLM use stand-in functions, so the control flow is what was verified.</p>
+<div class="codehilite"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>langgraph<span class="w">                      </span><span class="c1"># brings langgraph-checkpoint and langgraph-prebuilt</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>langgraph-checkpoint-postgres<span class="w">  </span><span class="c1"># production checkpointer and store</span>
+</code></pre></div>
+
+<p><strong>Five words.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State</td>
+<td>A typed dictionary shared by every node</td>
+</tr>
+<tr>
+<td>Node</td>
+<td>A function: state in, partial update out</td>
+</tr>
+<tr>
+<td>Edge</td>
+<td>Which node runs next; fixed or decided by a function</td>
+</tr>
+<tr>
+<td>Super-step</td>
+<td>One round in which all scheduled nodes run, then their updates are merged</td>
+</tr>
+<tr>
+<td>Checkpoint</td>
+<td>The saved state after a super-step, keyed by a thread id</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How a run executes.</strong></p>
+<ol>
+<li>The input is written into state.</li>
+<li>Nodes reachable from <code>START</code> are scheduled.</li>
+<li>All scheduled nodes run, in parallel if there are several. Each returns a partial update.</li>
+<li>Updates are merged into state, using each key's reducer.</li>
+<li>A checkpoint is written if a checkpointer is attached.</li>
+<li>Outgoing edges decide the next set of nodes. Repeat from step 3 until nothing is scheduled or the recursion limit is hit.</li>
+</ol>
+<p>Nodes in the same super-step do not see each other's updates. That is why two parallel nodes writing the same key need a reducer.</p>
+<p><strong>Smallest complete graph.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">operator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Annotated</span><span class="p">,</span> <span class="n">Literal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing_extensions</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypedDict</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">StateGraph</span><span class="p">,</span> <span class="n">START</span><span class="p">,</span> <span class="n">END</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">State</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">notes</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">operator</span><span class="o">.</span><span class="n">add</span><span class="p">]</span>     <span class="c1"># reducer: append</span>
+    <span class="n">risk</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">score</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"risk"</span><span class="p">:</span> <span class="s2">"high"</span> <span class="k">if</span> <span class="n">state</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">1000</span> <span class="k">else</span> <span class="s2">"low"</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"scored"</span><span class="p">]}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">auto</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"notes"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"auto-approved"</span><span class="p">]}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">review</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"notes"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"sent to review"</span><span class="p">]}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">route</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"review"</span><span class="p">]:</span>
+    <span class="k">return</span> <span class="s2">"review"</span> <span class="k">if</span> <span class="n">state</span><span class="p">[</span><span class="s2">"risk"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"high"</span> <span class="k">else</span> <span class="s2">"auto"</span>
+
+<span class="n">g</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">State</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"score"</span><span class="p">,</span> <span class="n">score</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"auto"</span><span class="p">,</span> <span class="n">auto</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"review"</span><span class="p">,</span> <span class="n">review</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"score"</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_conditional_edges</span><span class="p">(</span><span class="s2">"score"</span><span class="p">,</span> <span class="n">route</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"auto"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"review"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">app</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">250.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]}))</span>
+<span class="c1"># {'amount': 250.0, 'notes': ['scored', 'auto-approved'], 'risk': 'low'}</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">5000.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]}))</span>
+<span class="c1"># {'amount': 5000.0, 'notes': ['scored', 'sent to review'], 'risk': 'high'}</span>
+</code></pre></div>
+
+<p><strong>Relation to LangChain.</strong> <code>create_agent</code> builds one particular graph for you: a model node, a tools node and a loop between them. Use LangGraph directly when you need a shape that is not that loop.</p>
+<h2 id="state">State</h2>
+<p>The state schema declares the keys, and a reducer on each key declares how an update combines with the value already there.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">StateGraph</span><span class="p">(</span><span class="n">state_schema</span><span class="p">,</span> <span class="n">context_schema</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">input_schema</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">output_schema</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Schema</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>state_schema</code></td>
+<td>All keys nodes may read and write. A <code>TypedDict</code>, dataclass or Pydantic model</td>
+</tr>
+<tr>
+<td><code>input_schema</code></td>
+<td>The subset accepted from the caller</td>
+</tr>
+<tr>
+<td><code>output_schema</code></td>
+<td>The subset returned to the caller</td>
+</tr>
+<tr>
+<td><code>context_schema</code></td>
+<td>Immutable per-run data, such as a user id; not part of state</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Reducers.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Declaration</th>
+<th>On update</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key: str</code> (no reducer)</td>
+<td>The new value replaces the old</td>
+</tr>
+<tr>
+<td><code>key: Annotated[list, operator.add]</code></td>
+<td>The new list is appended</td>
+</tr>
+<tr>
+<td><code>messages: Annotated[list, add_messages]</code></td>
+<td>Messages are appended; one with an existing id replaces that message</td>
+</tr>
+<tr>
+<td><code>key: Annotated[T, your_function]</code></td>
+<td><code>your_function(old, new)</code> returns the merged value</td>
+</tr>
+</tbody>
+</table></div>
+<p>A key without a reducer written by two nodes in the same super-step raises an error. Give it a reducer.</p>
+<p><strong>Messages.</strong> <code>MessagesState</code> is a ready-made schema with one key, <code>messages</code>, using <code>add_messages</code>. Dict messages are converted to message objects.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">StateGraph</span><span class="p">,</span> <span class="n">START</span><span class="p">,</span> <span class="n">END</span><span class="p">,</span> <span class="n">MessagesState</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">AIMessage</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">reply</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">MessagesState</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="n">AIMessage</span><span class="p">(</span><span class="sa">f</span><span class="s2">"echo: </span><span class="si">{</span><span class="n">state</span><span class="p">[</span><span class="s1">'messages'</span><span class="p">][</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">content</span><span class="si">}</span><span class="s2">"</span><span class="p">)]}</span>
+
+<span class="n">m</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">MessagesState</span><span class="p">)</span>
+<span class="n">m</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"reply"</span><span class="p">,</span> <span class="n">reply</span><span class="p">)</span>
+<span class="n">m</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"reply"</span><span class="p">)</span>
+<span class="n">m</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"reply"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">chat</span> <span class="o">=</span> <span class="n">m</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+
+<span class="n">cfg</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"t"</span><span class="p">}}</span>
+<span class="n">chat</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"hi"</span><span class="p">}]},</span> <span class="n">cfg</span><span class="p">)</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">chat</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"again"</span><span class="p">}]},</span> <span class="n">cfg</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">([(</span><span class="n">x</span><span class="o">.</span><span class="n">type</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">content</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">out</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">]])</span>
+<span class="c1"># [('human', 'hi'), ('ai', 'echo: hi'), ('human', 'again'), ('ai', 'echo: again')]</span>
+</code></pre></div>
+
+<p>The second call sent only the new message. The checkpointer supplied the history and the reducer appended to it.</p>
+<p><strong>Design rules for state.</strong></p>
+<ul>
+<li>Keep it small and serialisable. It is written to the checkpoint store on every step.</li>
+<li>Store facts, not formatted prompts. Build prompts inside nodes.</li>
+<li>Put counters for loops in state, so the limit is enforced by an edge and survives a restart.</li>
+<li>Do not put secrets or card numbers in state; checkpoints are stored data.</li>
+</ul>
+<h2 id="nodes-edges-send-and-command">Nodes, edges, Send and Command</h2>
+<p>Four mechanisms decide what runs next: a fixed edge, a conditional edge, <code>Send</code> for a dynamic number of parallel branches, and <code>Command</code> for a node that both updates state and chooses its successor.</p>
+<p><strong>Nodes.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">retry_policy</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cache_policy</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">defer</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+           <span class="n">input_schema</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">destinations</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">metadata</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</code></pre></div>
+
+<p>A node function takes the state and may also take <code>config</code> or <code>runtime</code>. It returns a dict of keys to update, a <code>Command</code>, or nothing. <code>defer=True</code> holds the node until all other pending work has finished, which suits a final aggregation step.</p>
+<p><strong>Edges.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>add_edge(START, "a")</code></td>
+<td>Entry point</td>
+</tr>
+<tr>
+<td><code>add_edge("a", "b")</code></td>
+<td>Always go from a to b</td>
+</tr>
+<tr>
+<td><code>add_edge("a", END)</code></td>
+<td>Finish after a</td>
+</tr>
+<tr>
+<td><code>add_edge(["a", "b"], "c")</code></td>
+<td>Run c once, after both a and b have finished (fan-in)</td>
+</tr>
+<tr>
+<td><code>add_conditional_edges("a", fn)</code></td>
+<td><code>fn(state)</code> returns the next node name, a list of names, or <code>Send</code> objects</td>
+</tr>
+<tr>
+<td><code>add_conditional_edges("a", fn, {"x": "node1", "y": "node2"})</code></td>
+<td>Map the function's return values to node names</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two edges leaving one node, or two from <code>START</code>, run both targets in parallel in the next super-step. Annotate a routing function's return type with <code>Literal[...]</code> so the drawn graph shows the possible branches.</p>
+<p><strong>Send: map-reduce.</strong> When the number of branches is only known at run time, return one <code>Send(node, payload)</code> per item. Each branch receives its own payload instead of the shared state.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Send</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Batch</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">txns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">]</span>
+    <span class="n">flags</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">operator</span><span class="o">.</span><span class="n">add</span><span class="p">]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">fan_out</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">Batch</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">[</span><span class="n">Send</span><span class="p">(</span><span class="s2">"check"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"txn"</span><span class="p">:</span> <span class="n">t</span><span class="p">})</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">state</span><span class="p">[</span><span class="s2">"txns"</span><span class="p">]]</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">):</span>
+    <span class="n">t</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"txn"</span><span class="p">]</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"flags"</span><span class="p">:</span> <span class="p">[</span><span class="n">t</span><span class="p">[</span><span class="s2">"id"</span><span class="p">]]</span> <span class="k">if</span> <span class="n">t</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">1000</span> <span class="k">else</span> <span class="p">[]}</span>
+
+<span class="n">b</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Batch</span><span class="p">)</span>
+<span class="n">b</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"check"</span><span class="p">,</span> <span class="n">check</span><span class="p">)</span>
+<span class="n">b</span><span class="o">.</span><span class="n">add_conditional_edges</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="n">fan_out</span><span class="p">,</span> <span class="p">[</span><span class="s2">"check"</span><span class="p">])</span>
+<span class="n">b</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"check"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+
+<span class="n">txns</span> <span class="o">=</span> <span class="p">[{</span><span class="s2">"id"</span><span class="p">:</span> <span class="s2">"T1"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mi">50</span><span class="p">},</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="s2">"T2"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mi">4000</span><span class="p">},</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="s2">"T3"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mi">2500</span><span class="p">}]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"txns"</span><span class="p">:</span> <span class="n">txns</span><span class="p">,</span> <span class="s2">"flags"</span><span class="p">:</span> <span class="p">[]})[</span><span class="s2">"flags"</span><span class="p">])</span>
+<span class="c1"># ['T2', 'T3']</span>
+</code></pre></div>
+
+<p><strong>Command: update and route together.</strong> A node returns <code>Command(update=..., goto=...)</code> instead of a dict, so no separate edge is needed.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Command</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Attempt</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">tries</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">ok</span><span class="p">:</span> <span class="nb">bool</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">attempt</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">Attempt</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Command</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"attempt"</span><span class="p">,</span> <span class="s2">"__end__"</span><span class="p">]]:</span>
+    <span class="n">tries</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"tries"</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">ok</span> <span class="o">=</span> <span class="n">tries</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+    <span class="k">return</span> <span class="n">Command</span><span class="p">(</span><span class="n">update</span><span class="o">=</span><span class="p">{</span><span class="s2">"tries"</span><span class="p">:</span> <span class="n">tries</span><span class="p">,</span> <span class="s2">"ok"</span><span class="p">:</span> <span class="n">ok</span><span class="p">},</span> <span class="n">goto</span><span class="o">=</span><span class="n">END</span> <span class="k">if</span> <span class="n">ok</span> <span class="k">else</span> <span class="s2">"attempt"</span><span class="p">)</span>
+
+<span class="n">c</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Attempt</span><span class="p">)</span>
+<span class="n">c</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"attempt"</span><span class="p">,</span> <span class="n">attempt</span><span class="p">)</span>
+<span class="n">c</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"attempt"</span><span class="p">)</span>
+<span class="n">loop</span> <span class="o">=</span> <span class="n">c</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">loop</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"tries"</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span> <span class="s2">"ok"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}))</span>
+<span class="c1"># {'tries': 3, 'ok': True}</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>Command</code> field</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>update</code></td>
+<td>State changes</td>
+</tr>
+<tr>
+<td><code>goto</code></td>
+<td>Next node name, a list of names, or <code>Send</code> objects</td>
+</tr>
+<tr>
+<td><code>resume</code></td>
+<td>The value to hand back to a paused <code>interrupt</code></td>
+</tr>
+<tr>
+<td><code>graph=Command.PARENT</code></td>
+<td>From inside a subgraph, route in the parent graph (a handoff)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Which to use.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The next step is always the same</td>
+<td>Fixed edge</td>
+</tr>
+<tr>
+<td>A decision that only reads state</td>
+<td>Conditional edge</td>
+</tr>
+<tr>
+<td>The node making the decision also changes state</td>
+<td><code>Command</code></td>
+</tr>
+<tr>
+<td>One branch per item in a list</td>
+<td><code>Send</code></td>
+</tr>
+<tr>
+<td>A fixed set of parallel steps that must all finish</td>
+<td>Two edges out, list edge in</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="compile-and-run">Compile and run</h2>
+<p><code>compile()</code> turns the builder into a runnable graph and is where persistence, caching and the store are attached.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">app</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">store</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+                <span class="n">interrupt_before</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">interrupt_after</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">debug</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>compile</code> argument</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>checkpointer</code></td>
+<td>Saves state per thread; required for memory, interrupts and time travel</td>
+</tr>
+<tr>
+<td><code>store</code></td>
+<td>Long-term key-value memory shared across threads</td>
+</tr>
+<tr>
+<td><code>cache</code></td>
+<td>Backend for nodes that declare a <code>cache_policy</code></td>
+</tr>
+<tr>
+<td><code>interrupt_before</code>, <code>interrupt_after</code></td>
+<td>Static breakpoints at named nodes, mainly for debugging</td>
+</tr>
+<tr>
+<td><code>name</code></td>
+<td>Name used in traces and when the graph is a subgraph</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Running.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>invoke(input, config=None, *, context=None, ...)</code></td>
+<td>The final state</td>
+</tr>
+<tr>
+<td><code>stream(input, config=None, *, stream_mode=..., subgraphs=False, ...)</code></td>
+<td>An iterator of chunks</td>
+</tr>
+<tr>
+<td><code>ainvoke</code>, <code>astream</code></td>
+<td>Async forms</td>
+</tr>
+<tr>
+<td><code>get_state(config)</code>, <code>get_state_history(config)</code>, <code>update_state(config, values)</code></td>
+<td>Inspect and edit a thread (see Persistence)</td>
+</tr>
+<tr>
+<td><code>get_graph().draw_mermaid()</code></td>
+<td>A Mermaid diagram of the graph</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>input</code> is a dict matching the input schema, <code>None</code> to continue a thread from its checkpoint, or a <code>Command(resume=...)</code> to answer an interrupt.</p>
+<p><strong>Config.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="n">config</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-42"</span><span class="p">},</span>   <span class="c1"># which conversation or case</span>
+    <span class="s2">"recursion_limit"</span><span class="p">:</span> <span class="mi">25</span><span class="p">,</span>                        <span class="c1"># maximum super-steps for this run</span>
+    <span class="s2">"tags"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"disputes"</span><span class="p">],</span> <span class="s2">"metadata"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"tenant"</span><span class="p">:</span> <span class="s2">"acme"</span><span class="p">},</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>The recursion limit is the safety net against an unbounded loop. Exceeding it raises <code>GraphRecursionError</code>:</p>
+<div class="codehilite"><pre><span></span><code><span class="k">try</span><span class="p">:</span>
+    <span class="n">loop</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"tries"</span><span class="p">:</span> <span class="o">-</span><span class="mi">100</span><span class="p">,</span> <span class="s2">"ok"</span><span class="p">:</span> <span class="kc">False</span><span class="p">},</span> <span class="p">{</span><span class="s2">"recursion_limit"</span><span class="p">:</span> <span class="mi">5</span><span class="p">})</span>
+<span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="p">)</span>        <span class="c1"># GraphRecursionError</span>
+</code></pre></div>
+
+<p>Treat it as a backstop. Put the intended limit in state and enforce it in an edge, so the graph ends cleanly instead of raising.</p>
+<p><strong>Runtime context.</strong> Data that is fixed for one run and should not be saved in state, such as the user id, tenant or a database handle, goes in <code>context</code>. Nodes receive it through a <code>runtime</code> parameter, together with the store.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">Runtime</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.store.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemoryStore</span>
+
+<span class="nd">@dataclass</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Ctx</span><span class="p">:</span>
+    <span class="n">user_id</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Greeting</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">greeting</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">greet</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">Greeting</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Runtime</span><span class="p">[</span><span class="n">Ctx</span><span class="p">]):</span>
+    <span class="n">item</span> <span class="o">=</span> <span class="n">runtime</span><span class="o">.</span><span class="n">store</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="s2">"users"</span><span class="p">,),</span> <span class="n">runtime</span><span class="o">.</span><span class="n">context</span><span class="o">.</span><span class="n">user_id</span><span class="p">)</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span> <span class="k">if</span> <span class="n">item</span> <span class="k">else</span> <span class="s2">"stranger"</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"greeting"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"hello </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">}</span>
+
+<span class="n">store</span> <span class="o">=</span> <span class="n">InMemoryStore</span><span class="p">()</span>
+<span class="n">store</span><span class="o">.</span><span class="n">put</span><span class="p">((</span><span class="s2">"users"</span><span class="p">,),</span> <span class="s2">"u-17"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"Asha"</span><span class="p">})</span>
+
+<span class="n">r</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Greeting</span><span class="p">,</span> <span class="n">context_schema</span><span class="o">=</span><span class="n">Ctx</span><span class="p">)</span>
+<span class="n">r</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"greet"</span><span class="p">,</span> <span class="n">greet</span><span class="p">)</span>
+<span class="n">r</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"greet"</span><span class="p">)</span>
+<span class="n">r</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"greet"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">hello</span> <span class="o">=</span> <span class="n">r</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">store</span><span class="o">=</span><span class="n">store</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">hello</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"greeting"</span><span class="p">:</span> <span class="s2">""</span><span class="p">},</span> <span class="n">context</span><span class="o">=</span><span class="n">Ctx</span><span class="p">(</span><span class="n">user_id</span><span class="o">=</span><span class="s2">"u-17"</span><span class="p">)))</span>   <span class="c1"># {'greeting': 'hello Asha'}</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">hello</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"greeting"</span><span class="p">:</span> <span class="s2">""</span><span class="p">},</span> <span class="n">context</span><span class="o">=</span><span class="n">Ctx</span><span class="p">(</span><span class="n">user_id</span><span class="o">=</span><span class="s2">"u-99"</span><span class="p">)))</span>   <span class="c1"># {'greeting': 'hello stranger'}</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Where data goes</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State</td>
+<td>What the graph computes and must remember within the thread</td>
+</tr>
+<tr>
+<td>Context</td>
+<td>Per-run inputs that never change: identity, tenant, clients</td>
+</tr>
+<tr>
+<td>Store</td>
+<td>Facts that outlive the thread: user preferences, learned memories</td>
+</tr>
+<tr>
+<td>Config</td>
+<td>Thread id, limits, tags and metadata for tracing</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="persistence">Persistence</h2>
+<p>A checkpointer saves the full state after every super-step under a thread id, which gives memory, crash recovery, human-in-the-loop and time travel from one mechanism.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Checkpointer</th>
+<th>Import</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>InMemorySaver</code></td>
+<td><code>langgraph.checkpoint.memory</code></td>
+<td>Tests and notebooks; lost on restart</td>
+</tr>
+<tr>
+<td><code>SqliteSaver</code></td>
+<td><code>langgraph.checkpoint.sqlite</code> (package <code>langgraph-checkpoint-sqlite</code>)</td>
+<td>Single-process local use</td>
+</tr>
+<tr>
+<td><code>PostgresSaver</code>, <code>AsyncPostgresSaver</code></td>
+<td><code>langgraph.checkpoint.postgres</code> (package <code>langgraph-checkpoint-postgres</code>)</td>
+<td>Production; call <code>.setup()</code> once</td>
+</tr>
+</tbody>
+</table></div>
+<p>Only <code>InMemorySaver</code> was exercised for this page; the other two are named from the documentation.</p>
+<p><strong>Threads.</strong> A thread is one independent sequence of checkpoints: a conversation, a case, a job. Reusing a <code>thread_id</code> continues it. A new id starts clean.</p>
+<p><strong>Reading a thread.</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="n">papp</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>          <span class="c1"># the graph from the first section</span>
+<span class="n">cfg</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"case-1"</span><span class="p">}}</span>
+<span class="n">papp</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">5000.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">cfg</span><span class="p">)</span>
+
+<span class="n">snap</span> <span class="o">=</span> <span class="n">papp</span><span class="o">.</span><span class="n">get_state</span><span class="p">(</span><span class="n">cfg</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">snap</span><span class="o">.</span><span class="n">values</span><span class="p">)</span>     <span class="c1"># {'amount': 5000.0, 'notes': ['scored', 'sent to review'], 'risk': 'high'}</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">snap</span><span class="o">.</span><span class="n">next</span><span class="p">)</span>       <span class="c1"># ()   nothing left to run</span>
+
+<span class="n">history</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">papp</span><span class="o">.</span><span class="n">get_state_history</span><span class="p">(</span><span class="n">cfg</span><span class="p">))</span>             <span class="c1"># newest first</span>
+<span class="nb">print</span><span class="p">([(</span><span class="n">h</span><span class="o">.</span><span class="n">next</span><span class="p">,</span> <span class="n">h</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"risk"</span><span class="p">))</span> <span class="k">for</span> <span class="n">h</span> <span class="ow">in</span> <span class="n">history</span><span class="p">])</span>
+<span class="c1"># [((), 'high'), (('review',), 'high'), (('score',), None), (('__start__',), None)]</span>
+</code></pre></div>
+
+<p>A snapshot has <code>values</code> (the state), <code>next</code> (nodes about to run), <code>config</code> (which identifies that checkpoint), <code>metadata</code> and <code>tasks</code>.</p>
+<p><strong>Time travel.</strong> Any checkpoint can be resumed, optionally after editing its state. <code>update_state</code> writes a new checkpoint that forks from the chosen one and returns its config; invoking with <code>None</code> as input continues from there.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">before</span> <span class="o">=</span> <span class="p">[</span><span class="n">h</span> <span class="k">for</span> <span class="n">h</span> <span class="ow">in</span> <span class="n">history</span> <span class="k">if</span> <span class="n">h</span><span class="o">.</span><span class="n">next</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"score"</span><span class="p">,)][</span><span class="mi">0</span><span class="p">]</span>        <span class="c1"># the checkpoint before scoring</span>
+<span class="n">fork</span> <span class="o">=</span> <span class="n">papp</span><span class="o">.</span><span class="n">update_state</span><span class="p">(</span><span class="n">before</span><span class="o">.</span><span class="n">config</span><span class="p">,</span> <span class="p">{</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">10.0</span><span class="p">})</span>        <span class="c1"># edit, creating a fork</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">papp</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">fork</span><span class="p">))</span>
+<span class="c1"># {'amount': 10.0, 'notes': ['scored', 'auto-approved'], 'risk': 'low'}</span>
+</code></pre></div>
+
+<p>The same run, replayed with a different amount, took the other branch. The original history is untouched.</p>
+<p><strong>What it is for.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Conversation memory</td>
+<td>Same <code>thread_id</code> on each call</td>
+</tr>
+<tr>
+<td>Resume after a crash</td>
+<td>Invoke the thread again with <code>None</code>; finished steps are not repeated</td>
+</tr>
+<tr>
+<td>Wait for a person</td>
+<td><code>interrupt</code> saves and stops; resume later (next section)</td>
+</tr>
+<tr>
+<td>Debug a bad run</td>
+<td>Walk <code>get_state_history</code>, replay from the step before the fault</td>
+</tr>
+<tr>
+<td>Test a fix</td>
+<td>Fork a production checkpoint and rerun with the new code</td>
+</tr>
+<tr>
+<td>Audit</td>
+<td>The checkpoint sequence records every state transition</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Long-term memory</strong> is separate: the store, a namespaced key-value space shared by all threads, shown under Compile and run. Use <code>InMemoryStore</code> for tests and <code>PostgresStore</code> in production.</p>
+<p><strong>Cautions.</strong></p>
+<ul>
+<li>Checkpoints hold whatever is in state. Apply the retention, encryption and access rules you apply to the source data.</li>
+<li>Every step writes a checkpoint. Large state means large writes; keep documents out of state and store references.</li>
+<li>Changing the state schema or node names between deployments affects threads that are mid-run. Plan migrations for long-lived threads.</li>
+</ul>
+<h2 id="interrupts-and-human-in-the-loop">Interrupts and human-in-the-loop</h2>
+<p><code>interrupt(value)</code> pauses the graph inside a node, saves the state, and returns <code>value</code> to the caller; resuming with <code>Command(resume=x)</code> makes that same call return <code>x</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">interrupt</span><span class="p">,</span> <span class="n">Command</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Pay</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">status</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">approve</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">Pay</span><span class="p">):</span>
+    <span class="n">decision</span> <span class="o">=</span> <span class="n">interrupt</span><span class="p">({</span><span class="s2">"question"</span><span class="p">:</span> <span class="s2">"Release payment?"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="n">state</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]})</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"status"</span><span class="p">:</span> <span class="s2">"released"</span> <span class="k">if</span> <span class="n">decision</span> <span class="o">==</span> <span class="s2">"approve"</span> <span class="k">else</span> <span class="s2">"rejected"</span><span class="p">}</span>
+
+<span class="n">p</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Pay</span><span class="p">)</span>
+<span class="n">p</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"approve"</span><span class="p">,</span> <span class="n">approve</span><span class="p">)</span>
+<span class="n">p</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"approve"</span><span class="p">)</span>
+<span class="n">p</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"approve"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">pay</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>          <span class="c1"># a checkpointer is required</span>
+
+<span class="n">cfg</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"pay-7"</span><span class="p">}}</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">pay</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">900.0</span><span class="p">,</span> <span class="s2">"status"</span><span class="p">:</span> <span class="s2">"pending"</span><span class="p">},</span> <span class="n">cfg</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="p">[</span><span class="s2">"__interrupt__"</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>     <span class="c1"># {'question': 'Release payment?', 'amount': 900.0}</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">pay</span><span class="o">.</span><span class="n">get_state</span><span class="p">(</span><span class="n">cfg</span><span class="p">)</span><span class="o">.</span><span class="n">next</span><span class="p">)</span>              <span class="c1"># ('approve',)   paused at this node</span>
+
+<span class="c1"># minutes or days later, possibly in another process:</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">pay</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">Command</span><span class="p">(</span><span class="n">resume</span><span class="o">=</span><span class="s2">"approve"</span><span class="p">),</span> <span class="n">cfg</span><span class="p">))</span>
+<span class="c1"># {'amount': 900.0, 'status': 'released'}</span>
+</code></pre></div>
+
+<p><strong>Rules that follow from how it works.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A checkpointer and a <code>thread_id</code> are required</td>
+<td>The pause is a saved checkpoint</td>
+</tr>
+<tr>
+<td>On resume the node runs again from its first line</td>
+<td>Code before <code>interrupt</code> executes twice</td>
+</tr>
+<tr>
+<td>Keep side effects after the <code>interrupt</code>, or make them idempotent</td>
+<td>Otherwise a payment or email is sent on both passes</td>
+</tr>
+<tr>
+<td>The payload and the resume value must be serialisable</td>
+<td>They are stored and may cross processes</td>
+</tr>
+<tr>
+<td>Do not wrap <code>interrupt</code> in a bare <code>try/except</code></td>
+<td>It signals the pause by raising internally</td>
+</tr>
+<tr>
+<td>Several interrupts in one node resume in order</td>
+<td>Keep their order stable between runs</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Patterns.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Approve or reject</td>
+<td>Interrupt before the irreversible node; route on the answer</td>
+</tr>
+<tr>
+<td>Edit</td>
+<td>Return the proposed action; the human sends back a corrected version, which the node uses</td>
+</tr>
+<tr>
+<td>Ask for missing input</td>
+<td>Interrupt with a question; loop until the answer validates</td>
+</tr>
+<tr>
+<td>Review tool calls</td>
+<td>Interrupt inside the tool or before the tools node, showing name and arguments</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Static breakpoints.</strong> <code>compile(interrupt_before=["node"])</code> pauses before a named node without code in the node. It is useful for stepping through a graph while debugging; use <code>interrupt()</code> for real approvals, because it can carry a payload and sit behind a condition.</p>
+<p><strong>Who may resume.</strong> The framework does not check. Record who approved in state, and authorise the resume call in your own service.</p>
+<h2 id="streaming">Streaming</h2>
+<p><code>stream()</code> yields output as each super-step completes, in one or more modes chosen by <code>stream_mode</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>stream_mode</code></th>
+<th>Each chunk is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"values"</code></td>
+<td>The full state after each step</td>
+</tr>
+<tr>
+<td><code>"updates"</code></td>
+<td>Only what each node returned, keyed by node name</td>
+</tr>
+<tr>
+<td><code>"messages"</code></td>
+<td>LLM tokens as <code>(message_chunk, metadata)</code> from any model call inside a node</td>
+</tr>
+<tr>
+<td><code>"custom"</code></td>
+<td>Whatever nodes write with <code>get_stream_writer()</code></td>
+</tr>
+<tr>
+<td><code>"checkpoints"</code>, <code>"tasks"</code>, <code>"debug"</code></td>
+<td>Checkpoint and task events, for tooling</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="nb">print</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">stream</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">5000.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">stream_mode</span><span class="o">=</span><span class="s2">"updates"</span><span class="p">)))</span>
+<span class="c1"># [{'score': {'risk': 'high', 'notes': ['scored']}}, {'review': {'notes': ['sent to review']}}]</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">stream</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">5000.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">stream_mode</span><span class="o">=</span><span class="s2">"values"</span><span class="p">)))</span>
+<span class="c1"># [{'amount': 5000.0, 'notes': []},</span>
+<span class="c1">#  {'amount': 5000.0, 'notes': ['scored'], 'risk': 'high'},</span>
+<span class="c1">#  {'amount': 5000.0, 'notes': ['scored', 'sent to review'], 'risk': 'high'}]</span>
+</code></pre></div>
+
+<p><strong>Several modes, and custom progress.</strong> Pass a list; each chunk becomes a <code>(mode, data)</code> pair.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_stream_writer</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">noisy</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="n">get_stream_writer</span><span class="p">()({</span><span class="s2">"progress"</span><span class="p">:</span> <span class="s2">"half way"</span><span class="p">})</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"notes"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"done"</span><span class="p">]}</span>
+
+<span class="n">n</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">State</span><span class="p">)</span>
+<span class="n">n</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"noisy"</span><span class="p">,</span> <span class="n">noisy</span><span class="p">)</span>
+<span class="n">n</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"noisy"</span><span class="p">)</span>
+<span class="n">n</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"noisy"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">n</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span><span class="o">.</span><span class="n">stream</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">stream_mode</span><span class="o">=</span><span class="p">[</span><span class="s2">"updates"</span><span class="p">,</span> <span class="s2">"custom"</span><span class="p">])))</span>
+<span class="c1"># [('custom', {'progress': 'half way'}), ('updates', {'noisy': {'notes': ['done']}})]</span>
+</code></pre></div>
+
+<p><strong>Choosing a mode.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>You are building</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A progress display of which step finished</td>
+<td><code>updates</code></td>
+</tr>
+<tr>
+<td>A UI that mirrors the whole state</td>
+<td><code>values</code></td>
+</tr>
+<tr>
+<td>A chat interface that types as the model generates</td>
+<td><code>messages</code></td>
+</tr>
+<tr>
+<td>A long tool that reports its own progress</td>
+<td><code>custom</code></td>
+</tr>
+<tr>
+<td>A chat UI with step indicators</td>
+<td><code>["messages", "updates"]</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Add <code>subgraphs=True</code> to receive output from nested graphs; chunks then carry a namespace saying which subgraph produced them. <code>astream</code> is the async form and takes the same arguments.</p>
+<h2 id="reliability">Reliability</h2>
+<p>Retries, caching and durability are declared per node or per run, so failure handling is configuration instead of try/except scattered through the code.</p>
+<p><strong>Retry policy.</strong> Attached to a node; retries with exponential backoff.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">RetryPolicy</span>
+
+<span class="n">calls</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"n"</span><span class="p">:</span> <span class="mi">0</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">flaky</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">State</span><span class="p">):</span>
+    <span class="n">calls</span><span class="p">[</span><span class="s2">"n"</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">if</span> <span class="n">calls</span><span class="p">[</span><span class="s2">"n"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">3</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ConnectionError</span><span class="p">(</span><span class="s2">"upstream timeout"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"notes"</span><span class="p">:</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"ok after </span><span class="si">{</span><span class="n">calls</span><span class="p">[</span><span class="s1">'n'</span><span class="p">]</span><span class="si">}</span><span class="s2"> tries"</span><span class="p">]}</span>
+
+<span class="n">f</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">State</span><span class="p">)</span>
+<span class="n">f</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"flaky"</span><span class="p">,</span> <span class="n">flaky</span><span class="p">,</span> <span class="n">retry_policy</span><span class="o">=</span><span class="n">RetryPolicy</span><span class="p">(</span><span class="n">max_attempts</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">initial_interval</span><span class="o">=</span><span class="mf">0.01</span><span class="p">))</span>
+<span class="n">f</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"flaky"</span><span class="p">)</span>
+<span class="n">f</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"flaky"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">,</span> <span class="s2">"notes"</span><span class="p">:</span> <span class="p">[]}))</span>
+<span class="c1"># {'amount': 1.0, 'notes': ['ok after 3 tries']}</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>RetryPolicy</code> field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_attempts</code></td>
+<td>Total tries, including the first</td>
+</tr>
+<tr>
+<td><code>initial_interval</code></td>
+<td>Seconds before the first retry</td>
+</tr>
+<tr>
+<td><code>backoff_factor</code></td>
+<td>Multiplier applied to the interval each time</td>
+</tr>
+<tr>
+<td><code>max_interval</code></td>
+<td>Ceiling on the interval</td>
+</tr>
+<tr>
+<td><code>jitter</code></td>
+<td>Randomise intervals to avoid synchronised retries</td>
+</tr>
+<tr>
+<td><code>retry_on</code></td>
+<td>Exception types, or a function deciding whether to retry</td>
+</tr>
+</tbody>
+</table></div>
+<p>Retry transient faults such as timeouts and rate limits. Do not retry validation errors or anything that already had a side effect, unless the action is idempotent.</p>
+<p><strong>Cache policy.</strong> A node with a <code>cache_policy</code> is skipped when it has already run with the same input.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">CachePolicy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.cache.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemoryCache</span>
+
+<span class="n">runs</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"n"</span><span class="p">:</span> <span class="mi">0</span><span class="p">}</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Calc</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">x</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">y</span><span class="p">:</span> <span class="nb">int</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">slow</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">Calc</span><span class="p">):</span>
+    <span class="n">runs</span><span class="p">[</span><span class="s2">"n"</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"y"</span><span class="p">:</span> <span class="n">state</span><span class="p">[</span><span class="s2">"x"</span><span class="p">]</span> <span class="o">*</span> <span class="mi">2</span><span class="p">}</span>
+
+<span class="n">c</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Calc</span><span class="p">)</span>
+<span class="n">c</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"slow"</span><span class="p">,</span> <span class="n">slow</span><span class="p">,</span> <span class="n">cache_policy</span><span class="o">=</span><span class="n">CachePolicy</span><span class="p">(</span><span class="n">ttl</span><span class="o">=</span><span class="mi">60</span><span class="p">))</span>     <span class="c1"># seconds</span>
+<span class="n">c</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"slow"</span><span class="p">)</span>
+<span class="n">c</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"slow"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">cached</span> <span class="o">=</span> <span class="n">c</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">cache</span><span class="o">=</span><span class="n">InMemoryCache</span><span class="p">())</span>
+
+<span class="n">cached</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="mi">5</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">:</span> <span class="mi">0</span><span class="p">});</span> <span class="n">cached</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="mi">5</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">:</span> <span class="mi">0</span><span class="p">});</span> <span class="n">cached</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="mi">6</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">runs</span><span class="p">[</span><span class="s2">"n"</span><span class="p">])</span>        <span class="c1"># 2: the repeated input was served from cache</span>
+</code></pre></div>
+
+<p>The cache key is derived from the node's input by default; pass <code>key_func</code> to control it. Never cache across tenants unless the tenant is part of the key.</p>
+<p><strong>Durable execution.</strong> With a checkpointer, a run that dies can be continued by invoking the same thread again with <code>None</code>; completed super-steps are not repeated. The <code>durability</code> argument of <code>invoke</code> and <code>stream</code> trades safety for speed:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>durability</code></th>
+<th>Checkpoint is written</th>
+<th>Trade-off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"sync"</code></td>
+<td>Before the next step starts</td>
+<td>Safest, slowest</td>
+</tr>
+<tr>
+<td><code>"async"</code></td>
+<td>While the next step runs</td>
+<td>Faster; a crash at the wrong moment can lose the latest step</td>
+</tr>
+<tr>
+<td><code>"exit"</code></td>
+<td>Only when the run ends or pauses</td>
+<td>Fastest; no mid-run recovery</td>
+</tr>
+</tbody>
+</table></div>
+<p>The three values are from the installed package; the descriptions are from the LangGraph documentation and were not tested by crashing a process.</p>
+<p><strong>What makes resumption safe.</strong> The node that was interrupted runs again from its start. So:</p>
+<ul>
+<li>Make side effects idempotent: check whether the payment, ticket or email already exists before creating it.</li>
+<li>Keep one side effect per node, so a partial failure cannot leave two of three done.</li>
+<li>Keep non-deterministic calls (time, random, model output) inside nodes or tasks, so their results are checkpointed and not recomputed differently on replay.</li>
+</ul>
+<p><strong>Errors.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GraphRecursionError</code></td>
+<td>More super-steps than <code>recursion_limit</code></td>
+</tr>
+<tr>
+<td><code>InvalidUpdateError</code></td>
+<td>Two nodes wrote a key with no reducer in one step, or a node returned an unknown key</td>
+</tr>
+<tr>
+<td>An exception from your node</td>
+<td>Propagates after retries are exhausted; state stays at the last checkpoint</td>
+</tr>
+</tbody>
+</table></div>
+<p>To handle a failure inside the graph, catch it in the node and return a state update that an edge routes on, for example <code>{"error": "..."}</code> leading to an escalation node. That keeps failure paths visible in the graph.</p>
+<h2 id="subgraphs-prebuilt-nodes-and-the-functional-api">Subgraphs, prebuilt nodes and the functional API</h2>
+<p><strong>Subgraphs.</strong> A compiled graph is a valid node. Shared state keys pass in and out automatically.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Sub</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">risk</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">sub_score</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Sub</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"risk"</span><span class="p">:</span> <span class="s2">"high"</span> <span class="k">if</span> <span class="n">s</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">1000</span> <span class="k">else</span> <span class="s2">"low"</span><span class="p">}</span>
+
+<span class="n">sg</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Sub</span><span class="p">)</span>
+<span class="n">sg</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"sub_score"</span><span class="p">,</span> <span class="n">sub_score</span><span class="p">)</span>
+<span class="n">sg</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"sub_score"</span><span class="p">)</span>
+<span class="n">sg</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"sub_score"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Parent</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">risk</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">decision</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">decide</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Parent</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"decision"</span><span class="p">:</span> <span class="s2">"review"</span> <span class="k">if</span> <span class="n">s</span><span class="p">[</span><span class="s2">"risk"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"high"</span> <span class="k">else</span> <span class="s2">"approve"</span><span class="p">}</span>
+
+<span class="n">pg</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Parent</span><span class="p">)</span>
+<span class="n">pg</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"risk"</span><span class="p">,</span> <span class="n">sg</span><span class="o">.</span><span class="n">compile</span><span class="p">())</span>          <span class="c1"># the subgraph is the node</span>
+<span class="n">pg</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"decide"</span><span class="p">,</span> <span class="n">decide</span><span class="p">)</span>
+<span class="n">pg</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"risk"</span><span class="p">)</span>
+<span class="n">pg</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"risk"</span><span class="p">,</span> <span class="s2">"decide"</span><span class="p">)</span>
+<span class="n">pg</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"decide"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">pg</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">4000.0</span><span class="p">}))</span>
+<span class="c1"># {'amount': 4000.0, 'risk': 'high', 'decision': 'review'}</span>
+</code></pre></div>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>How to connect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parent and child share keys</td>
+<td>Add the compiled subgraph as a node, as above</td>
+</tr>
+<tr>
+<td>Different schemas</td>
+<td>Call the subgraph inside a normal node function and translate state in and out</td>
+</tr>
+<tr>
+<td>A child must redirect the parent</td>
+<td>Return <code>Command(graph=Command.PARENT, goto=...)</code> from the child</td>
+</tr>
+</tbody>
+</table></div>
+<p>Use subgraphs to give teams separately testable units and to give each agent in a multi-agent system its own private state.</p>
+<p><strong>Prebuilt nodes for tool calling.</strong> <code>ToolNode</code> executes the tool calls in the last AI message; <code>tools_condition</code> routes to it when there are any.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.prebuilt</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolNode</span><span class="p">,</span> <span class="n">tools_condition</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">MessagesState</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">tool</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langchain_core.messages</span><span class="w"> </span><span class="kn">import</span> <span class="n">AIMessage</span><span class="p">,</span> <span class="n">HumanMessage</span>
+
+<span class="nd">@tool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_transaction</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return the status of a transaction."""</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">txn_id</span><span class="si">}</span><span class="s2">: settled"</span>
+
+<span class="c1"># stand-in for a chat model with tools bound: first asks for the tool, then answers</span>
+<span class="n">script</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">([</span>
+    <span class="n">AIMessage</span><span class="p">(</span><span class="n">content</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">tool_calls</span><span class="o">=</span><span class="p">[{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"get_transaction"</span><span class="p">,</span> <span class="s2">"args"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"txn_id"</span><span class="p">:</span> <span class="s2">"T-1"</span><span class="p">},</span> <span class="s2">"id"</span><span class="p">:</span> <span class="s2">"c1"</span><span class="p">}]),</span>
+    <span class="n">AIMessage</span><span class="p">(</span><span class="n">content</span><span class="o">=</span><span class="s2">"T-1 has settled."</span><span class="p">),</span>
+<span class="p">])</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">model</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">MessagesState</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="nb">next</span><span class="p">(</span><span class="n">script</span><span class="p">)]}</span>      <span class="c1"># real code: llm.bind_tools([...]).invoke(state["messages"])</span>
+
+<span class="n">a</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">MessagesState</span><span class="p">)</span>
+<span class="n">a</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"model"</span><span class="p">,</span> <span class="n">model</span><span class="p">)</span>
+<span class="n">a</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"tools"</span><span class="p">,</span> <span class="n">ToolNode</span><span class="p">([</span><span class="n">get_transaction</span><span class="p">]))</span>
+<span class="n">a</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"model"</span><span class="p">)</span>
+<span class="n">a</span><span class="o">.</span><span class="n">add_conditional_edges</span><span class="p">(</span><span class="s2">"model"</span><span class="p">,</span> <span class="n">tools_condition</span><span class="p">)</span>     <span class="c1"># to "tools" if there are tool calls, else END</span>
+<span class="n">a</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"tools"</span><span class="p">,</span> <span class="s2">"model"</span><span class="p">)</span>                          <span class="c1"># the agent loop</span>
+
+<span class="n">res</span> <span class="o">=</span> <span class="n">a</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"messages"</span><span class="p">:</span> <span class="p">[</span><span class="n">HumanMessage</span><span class="p">(</span><span class="s2">"status of T-1?"</span><span class="p">)]})</span>
+<span class="nb">print</span><span class="p">([(</span><span class="n">m</span><span class="o">.</span><span class="n">type</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">content</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">res</span><span class="p">[</span><span class="s2">"messages"</span><span class="p">]])</span>
+<span class="c1"># [('human', 'status of T-1?'), ('ai', ''), ('tool', 'T-1: settled'), ('ai', 'T-1 has settled.')]</span>
+</code></pre></div>
+
+<p>This is the graph <code>create_agent</code> builds. Writing it by hand is worth it when you need to add nodes around the loop: a guard before the model, a verifier after the tools, an approval before one particular tool.</p>
+<p><strong>The functional API.</strong> The same runtime without drawing a graph: ordinary Python control flow inside an <code>@entrypoint</code>, with each unit of work wrapped as a <code>@task</code> so its result is checkpointed.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.func</span><span class="w"> </span><span class="kn">import</span> <span class="n">entrypoint</span><span class="p">,</span> <span class="n">task</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">interrupt</span><span class="p">,</span> <span class="n">Command</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="nd">@task</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">fetch</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="n">txn_id</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mf">249.0</span><span class="p">}</span>
+
+<span class="nd">@task</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">classify</span><span class="p">(</span><span class="n">txn</span><span class="p">:</span> <span class="nb">dict</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">return</span> <span class="s2">"duplicate"</span> <span class="k">if</span> <span class="n">txn</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">500</span> <span class="k">else</span> <span class="s2">"fraud"</span>
+
+<span class="nd">@entrypoint</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">dispute</span><span class="p">(</span><span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+    <span class="n">txn</span> <span class="o">=</span> <span class="n">fetch</span><span class="p">(</span><span class="n">txn_id</span><span class="p">)</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>
+    <span class="n">label</span> <span class="o">=</span> <span class="n">classify</span><span class="p">(</span><span class="n">txn</span><span class="p">)</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>
+    <span class="n">ok</span> <span class="o">=</span> <span class="n">interrupt</span><span class="p">({</span><span class="s2">"file"</span><span class="p">:</span> <span class="n">label</span><span class="p">,</span> <span class="s2">"txn"</span><span class="p">:</span> <span class="n">txn_id</span><span class="p">})</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"txn"</span><span class="p">:</span> <span class="n">txn_id</span><span class="p">,</span> <span class="s2">"label"</span><span class="p">:</span> <span class="n">label</span><span class="p">,</span> <span class="s2">"filed"</span><span class="p">:</span> <span class="n">ok</span> <span class="o">==</span> <span class="s2">"approve"</span><span class="p">}</span>
+
+<span class="n">cfg</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"d-1"</span><span class="p">}}</span>
+<span class="n">dispute</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="s2">"T-88213"</span><span class="p">,</span> <span class="n">cfg</span><span class="p">)</span>                              <span class="c1"># pauses at the interrupt</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">dispute</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">Command</span><span class="p">(</span><span class="n">resume</span><span class="o">=</span><span class="s2">"approve"</span><span class="p">),</span> <span class="n">cfg</span><span class="p">))</span>
+<span class="c1"># {'txn': 'T-88213', 'label': 'duplicate', 'filed': True}</span>
+</code></pre></div>
+
+<p>On resume the entrypoint function runs again from the top, but finished tasks return their saved results instead of executing again.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Graph API</th>
+<th>Functional API</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control flow</td>
+<td>Nodes and edges</td>
+<td><code>if</code>, <code>for</code>, function calls</td>
+</tr>
+<tr>
+<td>State</td>
+<td>Declared schema with reducers</td>
+<td>Local variables; task results are saved</td>
+</tr>
+<tr>
+<td>Visualisation</td>
+<td>The graph can be drawn</td>
+<td>None</td>
+</tr>
+<tr>
+<td>Best for</td>
+<td>Branching, parallel fan-out, teams reviewing the flow</td>
+<td>Linear or loop-shaped logic; adding persistence to existing code</td>
+</tr>
+</tbody>
+</table></div>
+<p>Both run on the same engine and can be mixed: an entrypoint can call a compiled graph, and a node can call a task.</p>
+<h2 id="use-cases">Use cases</h2>
+<p>Most real graphs are one of eight shapes or a combination; pick the shape from the problem, then the features follow.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Use case</th>
+<th>Graph shape</th>
+<th>Key features</th>
+<th>Example on this page</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Multi-step document or data pipeline</td>
+<td>Chain: fixed edges</td>
+<td>Checkpoints for resume; retry policy on flaky steps</td>
+<td>Reliability</td>
+</tr>
+<tr>
+<td>Triage and routing (tickets, alerts, intents)</td>
+<td>Router: one conditional edge to specialist nodes</td>
+<td><code>Literal</code> return type; a default branch</td>
+<td>Install and mental model</td>
+</tr>
+<tr>
+<td>Research or enrichment from several sources</td>
+<td>Parallel fan-out, fan-in</td>
+<td>Reducer on the collecting key; list edge to join</td>
+<td>Composite example below</td>
+</tr>
+<tr>
+<td>Batch screening or per-item processing</td>
+<td>Map-reduce with <code>Send</code></td>
+<td>One <code>Send</code> per item; reducer to collect</td>
+<td>Nodes, edges, Send and Command</td>
+</tr>
+<tr>
+<td>Tool-using assistant</td>
+<td>Agent loop: model, tools, back to model</td>
+<td><code>ToolNode</code>, <code>tools_condition</code>, <code>MessagesState</code></td>
+<td>Subgraphs, prebuilt nodes</td>
+</tr>
+<tr>
+<td>Draft, check, revise until it passes</td>
+<td>Evaluator loop</td>
+<td><code>Command</code> with <code>goto</code> back; a counter in state</td>
+<td>Nodes, edges, Send and Command</td>
+</tr>
+<tr>
+<td>Approval before an irreversible action</td>
+<td>Human gate</td>
+<td><code>interrupt</code>, checkpointer, <code>Command(resume=...)</code></td>
+<td>Interrupts</td>
+</tr>
+<tr>
+<td>Several specialists working one case</td>
+<td>Supervisor with subgraphs, or handoffs</td>
+<td>Subgraphs with private state; <code>Command(graph=Command.PARENT)</code></td>
+<td>Subgraphs</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Use cases by domain.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>What the graph does</th>
+<th>Shapes combined</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Payment disputes</td>
+<td>Fetch the transaction, gather evidence, classify, auto-file small clear cases, send the rest for approval</td>
+<td>Chain, parallel, router, human gate</td>
+</tr>
+<tr>
+<td>AML alert triage</td>
+<td>Deduplicate, enrich from sanctions, KYC and transaction history in parallel, draft a rationale, analyst decides</td>
+<td>Parallel, evaluator loop, human gate</td>
+</tr>
+<tr>
+<td>KYC onboarding</td>
+<td>Extract fields from documents, validate, ask the applicant for anything missing, resume when they reply</td>
+<td>Chain, interrupt for missing input, long-lived threads</td>
+</tr>
+<tr>
+<td>Customer support</td>
+<td>Classify the request, answer from policy, call account tools, hand off to a human on low confidence</td>
+<td>Router, agent loop, human gate</td>
+</tr>
+<tr>
+<td>Incident response</td>
+<td>Triage an alert, investigate with tools, propose a fix, wait for approval, apply and verify</td>
+<td>Router, agent loop, human gate, verifier node</td>
+</tr>
+<tr>
+<td>Report generation</td>
+<td>Plan sections, write each in parallel, review, assemble</td>
+<td>Map-reduce with <code>Send</code>, evaluator loop, deferred join</td>
+</tr>
+<tr>
+<td>Code migration</td>
+<td>Split the repository into files, transform each, run tests, retry failures</td>
+<td>Map-reduce, evaluator loop, retry policy</td>
+</tr>
+<tr>
+<td>Agentic RAG</td>
+<td>Decide whether to retrieve, grade results, rewrite the query and loop, then answer</td>
+<td>Router, evaluator loop (Part 4 and Part 6)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Composite example: payment dispute.</strong> One graph combining a retried fetch, two parallel evidence checks, a classifier, a routing gate, a human approval and a filing step. Run; outputs are real. <code>classify</code> stands in for a model call with structured output.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">operator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Annotated</span><span class="p">,</span> <span class="n">Literal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing_extensions</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypedDict</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">StateGraph</span><span class="p">,</span> <span class="n">START</span><span class="p">,</span> <span class="n">END</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Command</span><span class="p">,</span> <span class="n">interrupt</span><span class="p">,</span> <span class="n">RetryPolicy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">langgraph.checkpoint.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemorySaver</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Dispute</span><span class="p">(</span><span class="n">TypedDict</span><span class="p">):</span>
+    <span class="n">txn_id</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">evidence</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">operator</span><span class="o">.</span><span class="n">add</span><span class="p">]</span>
+    <span class="n">category</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">status</span><span class="p">:</span> <span class="nb">str</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">fetch</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">):</span>                       <span class="c1"># deterministic: no model</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"amount"</span><span class="p">:</span> <span class="mf">249.0</span> <span class="k">if</span> <span class="n">s</span><span class="p">[</span><span class="s2">"txn_id"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"T-1"</span> <span class="k">else</span> <span class="mf">4200.0</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">check_ledger</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">):</span>                <span class="c1"># these two run in parallel</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"evidence"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"ledger: charged twice within 2 minutes"</span><span class="p">]}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">check_policy</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"evidence"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"policy: duplicates refundable within 120 days"</span><span class="p">]}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">classify</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">):</span>                    <span class="c1"># stand-in for an LLM call</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"category"</span><span class="p">:</span> <span class="s2">"duplicate"</span> <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="s2">"twice"</span> <span class="ow">in</span> <span class="n">e</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">s</span><span class="p">[</span><span class="s2">"evidence"</span><span class="p">])</span> <span class="k">else</span> <span class="s2">"other"</span><span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">gate</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"file"</span><span class="p">,</span> <span class="s2">"approve"</span><span class="p">]:</span>
+    <span class="k">return</span> <span class="s2">"file"</span> <span class="k">if</span> <span class="n">s</span><span class="p">[</span><span class="s2">"category"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"duplicate"</span> <span class="ow">and</span> <span class="n">s</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">500</span> <span class="k">else</span> <span class="s2">"approve"</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">approve</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Command</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"file"</span><span class="p">,</span> <span class="s2">"__end__"</span><span class="p">]]:</span>
+    <span class="n">answer</span> <span class="o">=</span> <span class="n">interrupt</span><span class="p">({</span><span class="s2">"txn"</span><span class="p">:</span> <span class="n">s</span><span class="p">[</span><span class="s2">"txn_id"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="n">s</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">],</span> <span class="s2">"evidence"</span><span class="p">:</span> <span class="n">s</span><span class="p">[</span><span class="s2">"evidence"</span><span class="p">]})</span>
+    <span class="k">if</span> <span class="n">answer</span> <span class="o">==</span> <span class="s2">"approve"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">Command</span><span class="p">(</span><span class="n">goto</span><span class="o">=</span><span class="s2">"file"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">Command</span><span class="p">(</span><span class="n">update</span><span class="o">=</span><span class="p">{</span><span class="s2">"status"</span><span class="p">:</span> <span class="s2">"rejected by reviewer"</span><span class="p">},</span> <span class="n">goto</span><span class="o">=</span><span class="n">END</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">file</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="n">Dispute</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"status"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"filed as </span><span class="si">{</span><span class="n">s</span><span class="p">[</span><span class="s1">'category'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">}</span>
+
+<span class="n">g</span> <span class="o">=</span> <span class="n">StateGraph</span><span class="p">(</span><span class="n">Dispute</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"fetch"</span><span class="p">,</span> <span class="n">fetch</span><span class="p">,</span> <span class="n">retry_policy</span><span class="o">=</span><span class="n">RetryPolicy</span><span class="p">(</span><span class="n">max_attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">))</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"check_ledger"</span><span class="p">,</span> <span class="n">check_ledger</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"check_policy"</span><span class="p">,</span> <span class="n">check_policy</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"classify"</span><span class="p">,</span> <span class="n">classify</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"approve"</span><span class="p">,</span> <span class="n">approve</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="s2">"file"</span><span class="p">,</span> <span class="n">file</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">START</span><span class="p">,</span> <span class="s2">"fetch"</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"fetch"</span><span class="p">,</span> <span class="s2">"check_ledger"</span><span class="p">)</span>                      <span class="c1"># fan out</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"fetch"</span><span class="p">,</span> <span class="s2">"check_policy"</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">([</span><span class="s2">"check_ledger"</span><span class="p">,</span> <span class="s2">"check_policy"</span><span class="p">],</span> <span class="s2">"classify"</span><span class="p">)</span>  <span class="c1"># fan in</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_conditional_edges</span><span class="p">(</span><span class="s2">"classify"</span><span class="p">,</span> <span class="n">gate</span><span class="p">)</span>
+<span class="n">g</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="s2">"file"</span><span class="p">,</span> <span class="n">END</span><span class="p">)</span>
+<span class="n">app</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">checkpointer</span><span class="o">=</span><span class="n">InMemorySaver</span><span class="p">())</span>
+
+<span class="n">small</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"small"</span><span class="p">}}</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"txn_id"</span><span class="p">:</span> <span class="s2">"T-1"</span><span class="p">,</span> <span class="s2">"evidence"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">small</span><span class="p">)[</span><span class="s2">"status"</span><span class="p">])</span>
+<span class="c1"># filed as duplicate                      (249.00: under the threshold, no human needed)</span>
+
+<span class="n">large</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"configurable"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"thread_id"</span><span class="p">:</span> <span class="s2">"large"</span><span class="p">}}</span>
+<span class="n">paused</span> <span class="o">=</span> <span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">({</span><span class="s2">"txn_id"</span><span class="p">:</span> <span class="s2">"T-2"</span><span class="p">,</span> <span class="s2">"evidence"</span><span class="p">:</span> <span class="p">[]},</span> <span class="n">large</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">paused</span><span class="p">[</span><span class="s2">"__interrupt__"</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">],</span> <span class="n">app</span><span class="o">.</span><span class="n">get_state</span><span class="p">(</span><span class="n">large</span><span class="p">)</span><span class="o">.</span><span class="n">next</span><span class="p">)</span>
+<span class="c1"># 4200.0 ('approve',)                     (paused for a reviewer)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">Command</span><span class="p">(</span><span class="n">resume</span><span class="o">=</span><span class="s2">"approve"</span><span class="p">),</span> <span class="n">large</span><span class="p">)[</span><span class="s2">"status"</span><span class="p">])</span>
+<span class="c1"># filed as duplicate</span>
+</code></pre></div>
+
+<p>Streaming the small case with <code>stream_mode="updates"</code> shows the order: <code>fetch</code>, then <code>check_ledger</code> and <code>check_policy</code> in the same step, then <code>classify</code>, then <code>file</code>.</p>
+<p><strong>What to notice.</strong></p>
+<ul>
+<li>The 500 threshold is in <code>gate</code>, a plain function. The policy can be tested without a model and changed without a prompt.</li>
+<li><code>evidence</code> has a reducer because two nodes write it in one step.</li>
+<li><code>file</code> is the only node with a real-world side effect, and nothing reaches it except through <code>gate</code> or <code>approve</code>.</li>
+<li>In production <code>file</code> must be idempotent, since a resumed run could reach it twice.</li>
+</ul>
+<p><strong>When not to use LangGraph.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Use instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A single model call, or a fixed three-step script</td>
+<td>Plain functions</td>
+</tr>
+<tr>
+<td>A standard tool-calling agent with no custom flow</td>
+<td><code>create_agent</code> from LangChain</td>
+</tr>
+<tr>
+<td>Scheduled data pipelines with no model in the loop</td>
+<td>A workflow scheduler such as Airflow or Step Functions</td>
+</tr>
+<tr>
+<td>Mostly integrations and triggers, little logic</td>
+<td>n8n or similar (Part 6)</td>
+</tr>
+<tr>
+<td>Sub-10 ms decisions</td>
+<td>Not an LLM workflow at all</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="pitfalls-and-a-pre-production-checklist">Pitfalls and a pre-production checklist</h2>
+<p><strong>Common mistakes.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Mistake</th>
+<th>Symptom</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No reducer on a key written by parallel nodes</td>
+<td><code>InvalidUpdateError</code></td>
+<td>Annotate the key with a reducer</td>
+</tr>
+<tr>
+<td>Returning the whole state from a node</td>
+<td>List keys double, because the reducer appends what is already there</td>
+<td>Return only the keys that changed</td>
+</tr>
+<tr>
+<td>Loop with no counter</td>
+<td><code>GraphRecursionError</code> at the limit</td>
+<td>Count attempts in state; exit through an edge</td>
+</tr>
+<tr>
+<td>Side effect before <code>interrupt</code></td>
+<td>The action happens twice</td>
+<td>Move it after the interrupt, or make it idempotent</td>
+</tr>
+<tr>
+<td>No checkpointer with <code>interrupt</code></td>
+<td>Error at run time</td>
+<td>Compile with a checkpointer and pass a <code>thread_id</code></td>
+</tr>
+<tr>
+<td><code>InMemorySaver</code> in production</td>
+<td>State lost on restart</td>
+<td>Postgres checkpointer</td>
+</tr>
+<tr>
+<td>Whole documents in state</td>
+<td>Slow, large checkpoints</td>
+<td>Keep references in state; fetch content in nodes</td>
+</tr>
+<tr>
+<td>Same <code>thread_id</code> reused for unrelated work</td>
+<td>Old state leaks into the new run</td>
+<td>One thread per conversation or case</td>
+</tr>
+<tr>
+<td>Routing function returns a name with no node</td>
+<td>Error at run time</td>
+<td><code>Literal</code> return type; a default branch</td>
+</tr>
+<tr>
+<td>Everything in one huge node</td>
+<td>Nothing to resume, retry or inspect</td>
+<td>One responsibility per node</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Testing.</strong></p>
+<ul>
+<li>Nodes are plain functions. Unit-test them with a dict in and a dict out, no graph needed.</li>
+<li>Test routing functions separately; they hold the business rules.</li>
+<li>For the graph, replace model nodes with scripted stand-ins, as every example on this page does, and assert on the path with <code>stream_mode="updates"</code>.</li>
+<li>Test interrupts by invoking, asserting on <code>__interrupt__</code>, then resuming with each possible answer.</li>
+<li>Keep a few real-model integration tests, marked and run separately.</li>
+</ul>
+<p><strong>Before production.</strong></p>
+<ul>
+<li>Database-backed checkpointer, with <code>.setup()</code> run and a retention policy for old threads</li>
+<li><code>recursion_limit</code> set, and every loop bounded by a counter in state</li>
+<li>Retry policy on nodes that call networks; none on nodes with non-idempotent effects</li>
+<li>Every irreversible action behind an interrupt or a deterministic gate</li>
+<li>Side-effect nodes idempotent</li>
+<li>No secrets, card data or large documents in state</li>
+<li>Authorisation on who may resume a thread</li>
+<li>Tracing enabled, with tenant and case ids in config metadata</li>
+<li>A plan for threads that are mid-run when the graph's schema changes</li>
+<li>Cost and step limits enforced in code, not only in prompts</li>
+</ul>
+<p><strong>Not covered.</strong> The LangGraph Platform and Studio, the JavaScript API, remote graphs, and checkpointer backends other than the in-memory one were not exercised for this page. For those, and for anything version-sensitive, use the <a href="https://docs.langchain.com/oss/python/langgraph/overview">LangGraph documentation</a> and the <a href="https://reference.langchain.com/python/langgraph">API reference</a>.</p>
+<div class="pager"><span><a href="langchain-reference.html">← 6a · LangChain reference</a></span><span><a href="production-patterns.html">7 · Production patterns →</a></span></div>
+<footer>Last updated 26 November 2026.</footer>
+</main>
+</div>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true}]})"></script>
+</body>
+</html>

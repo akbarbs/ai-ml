@@ -87,6 +87,160 @@ def answer(question, index, embed, llm):
 
 **When not to use RAG.** The whole corpus fits in the context window (just include it), the question needs aggregation over all records (use SQL; see Structured RAG), or the task is about style rather than facts (fine-tune).
 
+## Chunking strategies
+
+Chunking decides what a single retrievable unit is, and it sets an upper limit on RAG quality: if the answer is split across two chunks or buried in an unrelated one, no retriever or model can fix it afterwards.
+
+**Why chunk at all.** Three limits force it. An embedding model has a maximum input length. One vector for a long passage averages many topics and matches none of them well. And whatever is retrieved must fit in the prompt alongside everything else.
+
+**The tension.**
+
+| Chunk size | Retrieval | Generation |
+| --- | --- | --- |
+| Small (a sentence or two) | Precise: the vector means one thing | Too little context; pronouns and conditions lose their referents |
+| Large (a page) | Blurred: the vector is an average | Plenty of context, but most of it irrelevant and it costs tokens |
+
+Every strategy below is a way of choosing where to cut so that each chunk is one self-contained idea.
+
+**The strategies.**
+
+| Strategy | How it cuts | Strength | Weakness | Use for |
+| --- | --- | --- | --- | --- |
+| Fixed-size | Every N characters or tokens, with an overlap | Trivial, predictable size | Cuts through sentences and tables | A baseline; uniform text with no structure |
+| Sentence | At sentence boundaries, grouping a few sentences | Never cuts a sentence | Sentences vary in length; a lone sentence may lack context | FAQs, short factual text |
+| Recursive | Try the largest separator first (paragraph, then line, then sentence, then word) until pieces fit | Respects natural boundaries; a sensible default | Still blind to meaning | General prose; most projects start here |
+| Structure-aware | At the document's own boundaries: headings, list items, table rows, code functions | Chunks match how the author organised the content; heading path becomes metadata | Needs parseable structure | Markdown, HTML, policies, manuals, code |
+| Semantic | Embed consecutive sentences; cut where similarity between neighbours drops | Boundaries follow topic shifts | An embedding call per sentence; sensitive to the threshold and to embedding quality | Long unstructured text such as transcripts |
+| Parent-child (small-to-big) | Index small chunks; return the larger parent section | Precise search and full context | Two stores to keep in sync | Long documents with local facts |
+| Sliding window | Overlapping windows, often sentence plus neighbours | Nothing falls on a boundary | Duplicated content; larger index | Dense text where every sentence matters |
+| Contextual | Prepend a short generated description of where the chunk sits in the document | Chunks stay meaningful out of context | An LLM call per chunk at index time | Documents full of references such as "the above limit" |
+| Late chunking | Embed the whole document with a long-context model, then pool token vectors per chunk | Each chunk vector carries document context | Needs a long-context embedding model | Documents with heavy cross-reference |
+| Agentic or proposition-based | An LLM splits text into standalone factual statements | Highest precision per chunk | Slow and costly; risk of altering content | Small, high-value corpora |
+| Modality-specific | Tables as whole tables or row groups with headers repeated; code by function or class; slides per slide | Preserves units that break when cut | A parser per format | Financial reports, codebases, decks |
+
+**Overlap.** Repeating the last 10 to 20% of one chunk at the start of the next protects facts that straddle a boundary. It costs index size and returns near-duplicates, so deduplicate after retrieval. Structure-aware and parent-child chunking reduce the need for it.
+
+**Size.** Measure in tokens, not characters, since the limits are in tokens. A common starting range is 200 to 500 tokens for prose. The right value is found by evaluation, not by rule.
+
+**Example.** Three strategies on a short policy document, then a retrieval test. Word-count vectors stand in for an embedding model. Run; the printed values are real.
+
+```python
+import re
+import numpy as np
+
+DOC = """# Refund policy
+
+## Card refunds
+Refunds are processed within 5 business days of approval. The amount returns to the original card. Partial refunds are allowed up to the settled amount.
+
+## Chargebacks
+A chargeback must be disputed within 45 days of the notice. Evidence must include the order record and proof of delivery. Late disputes are rejected by the network.
+
+## Wire transfers
+Wire transfers above 10,000 USD require a second approver. Transfers to new beneficiaries are held for one business day."""
+
+def fixed(text, size=120, overlap=20):
+    step = size - overlap
+    return [text[i:i + size] for i in range(0, len(text), step) if text[i:i + size].strip()]
+
+def recursive(text, size=200, seps=("\n\n", "\n", ". ", " ")):
+    if len(text) <= size:
+        return [text.strip()] if text.strip() else []
+    for sep in seps:                                   # largest separator first
+        if sep in text:
+            out, cur = [], ""
+            for part in text.split(sep):
+                cand = cur + sep + part if cur else part
+                if len(cand) <= size:
+                    cur = cand                         # keep packing
+                else:
+                    if cur: out.append(cur)
+                    cur = part
+            if cur: out.append(cur)
+            return [c for piece in out for c in recursive(piece, size, seps)]
+    return fixed(text, size, 0)
+
+def by_heading(text):                                  # structure-aware, for Markdown
+    out, path, buf = [], [], []
+    def flush():
+        body = " ".join(b.strip() for b in buf if b.strip())
+        if body: out.append((" > ".join(path), body))
+    for line in text.splitlines():
+        m = re.match(r"(#+)\s+(.*)", line)
+        if m:
+            flush(); buf.clear()
+            path[:] = path[:len(m.group(1)) - 1] + [m.group(2)]
+        else:
+            buf.append(line)
+    flush()
+    return out
+
+print(len(fixed(DOC)), len(recursive(DOC)), len(by_heading(DOC)))     # 6 3 3
+print(repr(fixed(DOC)[1]))
+# 't returns to the original card. Partial refunds are allowed up to the settled amount.\n\n## Chargebacks\nA chargeback must '
+print(by_heading(DOC)[1])
+# ('Refund policy > Chargebacks', 'A chargeback must be disputed within 45 days of the notice. Evidence must ...')
+
+# Retrieval test: is the top chunk the one that contains the answer?
+Q = "How long do I have to dispute a chargeback?"
+STOP = set("the a of to is are be by for and must within up one how do i have long".split())
+
+def top_chunk(chunks):
+    words = lambda s: re.findall(r"[a-z]+", s.lower())
+    vocab = sorted(({w for c in chunks for w in words(c)} | set(words(Q))) - STOP)
+    def embed(s):
+        v = np.array([words(s).count(w) for w in vocab], float)
+        n = np.linalg.norm(v)
+        return v / n if n else v
+    best = max(chunks, key=lambda c: float(embed(Q) @ embed(c)))
+    return "45 days" in best
+
+print(top_chunk(fixed(DOC)))                                           # False
+print(top_chunk(recursive(DOC)))                                       # True
+print(top_chunk([f"{path}: {body}" for path, body in by_heading(DOC)]))  # True
+```
+
+| Strategy | Chunks | Cut mid-sentence | Top chunk contains the answer |
+| --- | --- | --- | --- |
+| Fixed, 120 characters with 20 overlap | 6 | All 6 | No |
+| Recursive, up to 200 characters | 3 | None | Yes |
+| By heading, with the heading path prepended | 3 | None | Yes |
+
+Fixed-size chunking split the chargeback section so that the heading "Chargebacks" landed in one chunk and "45 days" in the next. The query matched the chunk with the heading, which does not contain the answer. The other two strategies kept the section whole.
+
+A note on semantic chunking: run on the same document with these word-count vectors, it cut between almost every pair of sentences, because neighbouring sentences on one topic share few exact words. It depends entirely on a real embedding model and a tuned threshold.
+
+**Metadata is part of the chunk.** Store with each chunk: source document and version, heading path, page or line range, date, language, and access-control tags. The heading path can also be prepended to the text before embedding, as in the example; it is the cheapest form of contextual chunking and often the most effective.
+
+**By document type.**
+
+| Content | Start with |
+| --- | --- |
+| Policies, manuals, wikis | Structure-aware by heading, with the heading path prepended; recursive inside long sections |
+| Contracts and regulations | By clause or article, keeping definitions and cross-references as metadata; parent-child so a clause returns with its section |
+| PDFs with mixed layout | Layout-aware parsing first; then text by section, tables whole, figures with captions |
+| Tables and financial statements | Whole table if it fits; otherwise row groups with the header row repeated in each |
+| Source code | By function or class using the language's syntax tree, with file path and signature |
+| Chat logs and transcripts | By speaker turn or time window; semantic chunking for long monologues |
+| Tickets and FAQs | One item per chunk; no splitting needed |
+
+**How to choose.**
+
+1. Start with structure-aware chunking if the documents have structure, otherwise recursive at about 300 tokens with 10 to 15% overlap.
+2. Build a set of 50 to 100 real questions, each tagged with the passage that answers it.
+3. Measure recall@k for the retriever alone (Part 1, ranking metrics).
+4. Read the failures. Answers split across chunks call for larger chunks, overlap or parent-child. Right chunk ranked low calls for smaller chunks or contextual headers. Tables mangled calls for a table-specific path.
+5. Change one thing and measure again.
+
+**Failure modes.**
+
+- A condition separated from its rule: "except for amounts above 10,000" in the next chunk.
+- Orphaned references: "as described above" with nothing above.
+- Tables flattened into a run of numbers with no headers.
+- Duplicate boilerplate, such as headers, footers and disclaimers, in every chunk, which pollutes similarity. Strip it before chunking.
+- Stale chunks left in the index after a document is updated or deleted. Key chunks by document id and version so they can be replaced together, which also matters for deletion requests.
+- Chunking by characters when the embedding model's limit is in tokens, silently truncating long chunks.
+
 ## Multi-vector and multimodal RAG
 
 Multi-vector RAG stores several different vectors for each document, searches on the small precise ones, and hands the model the large complete one.
